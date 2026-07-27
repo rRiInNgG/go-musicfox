@@ -6,13 +6,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/anhoder/foxful-cli/model"
-	"github.com/buger/jsonparser"
 	tea "charm.land/bubbletea/v2"
+	"github.com/anhoder/foxful-cli/model"
+	"github.com/anhoder/foxful-cli/style"
+	"github.com/buger/jsonparser"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/go-musicfox/netease-music/service"
 	"github.com/go-musicfox/netease-music/util"
 	neteaseutil "github.com/go-musicfox/netease-music/util"
@@ -22,6 +24,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/automator"
 	"github.com/go-musicfox/go-musicfox/internal/composer"
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/internal/desktop_lyrics"
 	"github.com/go-musicfox/go-musicfox/internal/lastfm"
 	"github.com/go-musicfox/go-musicfox/internal/lyric"
 	"github.com/go-musicfox/go-musicfox/internal/storage"
@@ -31,6 +34,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/utils/app"
 	apputils "github.com/go-musicfox/go-musicfox/utils/app"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
+	"github.com/go-musicfox/go-musicfox/utils/filex"
 	"github.com/go-musicfox/go-musicfox/utils/likelist"
 	"github.com/go-musicfox/go-musicfox/utils/notify"
 	"github.com/go-musicfox/go-musicfox/utils/slogx"
@@ -49,14 +53,20 @@ type Netease struct {
 
 	lyricService *lyric.Service
 
-	lyricRenderer    *LyricRenderer
-	songInfoRenderer *SongInfoRenderer
-	progressRenderer *ProgressRenderer
-	coverRenderer    *CoverRenderer
+	lyricRenderer       *LyricRenderer
+	songInfoRenderer    *SongInfoRenderer
+	progressRenderer    *ProgressRenderer
+	coverRenderer       *CoverRenderer
+	spectrumRenderer    *SpectrumRenderer
+	spectrogramRenderer *SpectrogramRenderer
 
 	player       *Player
 	shareSvc     *composer.ShareService
 	trackManager *track.Manager
+
+	playbarHoveredElement PlaybarElement
+
+	desktopLyrics desktop_lyrics.Controller
 }
 
 func NewNetease(app *model.App) *Netease {
@@ -80,12 +90,18 @@ func NewNetease(app *model.App) *Netease {
 
 	n.lyricService = lyric.NewService(n.trackManager, showTranslation, offset, skipParseErr)
 	n.lyricService.EnableYRC(true) // Enable word-by-word lyrics
+
+	// Initialize desktop lyrics
+	n.desktopLyrics = desktop_lyrics.NewController(configs.AppConfig.Main.Lyric.DesktopLyrics)
+
 	n.player = NewPlayer(n, n.lyricService)
 
 	n.lyricRenderer = NewLyricRenderer(n, n.lyricService, showLyric)
 	n.songInfoRenderer = NewSongInfoRenderer(n, n.player)
 	n.progressRenderer = NewProgressRenderer(n, n.player)
 	n.coverRenderer = NewCoverRenderer(n, n.player)
+	n.spectrumRenderer = NewSpectrumRenderer(n.player)
+	n.spectrogramRenderer = NewSpectrogramRenderer(n.player)
 
 	n.login = NewLoginPage(n)
 	n.search = NewSearchPage(n)
@@ -98,41 +114,62 @@ func NewNetease(app *model.App) *Netease {
 }
 
 func (n *Netease) Components() []model.Component {
-	// CoverRenderer uses absolute positioning and returns 0 lines,
-	// so it doesn't affect the layout of other components.
-	// It should be rendered LAST to overlay the cover image after normal layout.
+	var components []model.Component
+	if n.spectrumRenderer.IsEnabled() {
+		components = append(components, n.spectrumRenderer)
+	}
+	if n.spectrogramRenderer.IsEnabled() {
+		components = append(components, n.spectrogramRenderer)
+	}
+	components = append(components, n.lyricRenderer)
+	components = append(components, n.songInfoRenderer, n.progressRenderer)
+	// CoverRenderer uses absolute positioning and returns 0 lines, so it must
+	// be rendered last to overlay the normal layout.
 	if n.coverRenderer.IsEnabled() {
-		return []model.Component{
-			n.lyricRenderer,
-			n.songInfoRenderer,
-			n.progressRenderer,
-			n.coverRenderer,
-		}
+		components = append(components, n.coverRenderer)
 	}
+	return components
+}
 
-	// Default: just lyrics without cover
-	return []model.Component{
-		n.lyricRenderer,
-		n.songInfoRenderer,
-		n.progressRenderer,
+func (n *Netease) SpectrumLines(main *model.Main) int {
+	windowHeight := n.EffectiveWindowHeight()
+	menuBottomRow := main.MenuBottomRow()
+	if n.spectrumRenderer != nil && n.spectrumRenderer.IsEnabled() {
+		return n.spectrumRenderer.LineCount(windowHeight, menuBottomRow)
 	}
+	if n.spectrogramRenderer != nil && n.spectrogramRenderer.IsEnabled() {
+		return n.spectrogramRenderer.LineCount(windowHeight, menuBottomRow)
+	}
+	return 0
+}
+
+// EffectiveWindowHeight returns the available content height, excluding the
+// status bar if present. Components should use this instead of WindowHeight()
+// for bottom-anchored layout to avoid overlapping the status bar.
+func (n *Netease) EffectiveWindowHeight() int {
+	return n.MustMain().EffectiveWindowHeight(n.App)
 }
 
 // ToLoginPage 需要登录的处理
 func (n *Netease) ToLoginPage(callback func() model.Page) (model.Page, tea.Cmd) {
 	n.login.AfterLogin = callback
+	n.coverRenderer.ClearDisplayed()
 	return n.login, tickLogin(time.Nanosecond)
 }
 
 // ToSearchPage 搜索
 func (n *Netease) ToSearchPage(searchType SearchType) (model.Page, tea.Cmd) {
 	n.search.searchType = searchType
+	n.coverRenderer.ClearDisplayed()
 	return n.search, tickSearch(time.Nanosecond)
 }
 
 func (n *Netease) InitHook(_ *model.App) {
 	config := configs.AppConfig
 	dataDir := app.DataDir()
+
+	// 注册 TUI 内 toast 回调（此时 App.Run 已启动，program 就绪）
+	n.registerToastHook()
 
 	// 全局文件Jar
 	cookiePath := filepath.Join(dataDir, "cookie")
@@ -241,6 +278,12 @@ func (n *Netease) InitHook(_ *model.App) {
 			}
 		}
 
+		cloudUserID := int64(0)
+		if n.user != nil {
+			cloudUserID = n.user.UserId
+		}
+		n.trackManager.SetCloudUserID(cloudUserID)
+
 		// 刷新界面用户名
 		n.MustMain().RefreshMenuTitle()
 
@@ -340,12 +383,12 @@ func (n *Netease) InitHook(_ *model.App) {
 				notifyMsg += yunbeiResult
 
 				_ = table.SetByKVModel(storage.LastSignIn{}, today)
-
 				notify.Notify(notify.NotifyContent{
 					Title:   "自动签到完成",
 					Text:    notifyMsg,
 					Url:     types.AppGithubUrl,
 					GroupId: types.GroupID,
+					Level:   notify.ToastSuccess,
 				})
 			}
 		}
@@ -353,19 +396,7 @@ func (n *Netease) InitHook(_ *model.App) {
 		// 检查更新
 		if config.Startup.CheckUpdate {
 			if ok, newVersion := version.CheckUpdate(); ok {
-				if runtime.GOOS == "windows" {
-					n.MustMain().EnterMenu(
-						NewCheckUpdateMenu(newBaseMenu(n)),
-						&model.MenuItem{Title: "新版本: " + newVersion, Subtitle: "当前版本: " + types.AppVersion},
-					)
-					n.Rerender(false)
-				}
-
-				notify.Notify(notify.NotifyContent{
-					Title: "发现新版本: " + newVersion,
-					Text:  "去看看呗",
-					Url:   types.AppLatestReleases,
-				})
+				notify.Notify(newVersionNotifyContent(newVersion))
 			}
 		}
 
@@ -377,6 +408,39 @@ func (n *Netease) InitHook(_ *model.App) {
 				notify.Notify(notify.NotifyContent{
 					Title: "自动播放失败",
 					Text:  err.Error(),
+					Level: notify.ToastError,
+				})
+			}
+		}
+
+		// changelog: 首次启动新版本或 debug 模式 → 弹更新日志
+		// 使用 AfterFunc 延迟弹窗，确保 startup 页完成、主页面已进入
+		{
+			slog.Debug("changelog: entering check",
+				"debug", configs.AppConfig.Main.Debug,
+				"appVersion", types.AppVersion,
+				"app", n.App != nil,
+			)
+			jsonStr, _ := table.GetByKVModel(storage.ChangelogSeen{})
+			var seen storage.ChangelogSeen
+			if len(jsonStr) > 0 {
+				_ = json.Unmarshal(jsonStr, &seen)
+			}
+			shouldShow := configs.AppConfig.Main.Debug || seen.Version == "" || version.CompareVersion(types.AppVersion, seen.Version, false)
+			slog.Debug("changelog: shouldShow",
+				"shouldShow", shouldShow,
+				"debug", configs.AppConfig.Main.Debug,
+				"seenVersion", seen.Version,
+			)
+			if shouldShow {
+				if !configs.AppConfig.Main.Debug {
+					_ = table.SetByKVModel(storage.ChangelogSeen{Version: types.AppVersion}, storage.ChangelogSeen{})
+				}
+				app := n.App
+				slog.Debug("changelog: scheduling AfterFunc", "hasApp", app != nil)
+				time.AfterFunc(max(configs.AppConfig.Startup.ToModel().LoadingDuration, time.Second)-750*time.Millisecond, func() {
+					slog.Debug("changelog: AfterFunc triggered, showing popup")
+					showChangelogPopup(app)
 				})
 			}
 		}
@@ -387,6 +451,10 @@ func (n *Netease) CloseHook(_ *model.App) {
 	_ = n.player.Close()
 	n.lastfm.Close()
 
+	if n.desktopLyrics != nil {
+		n.desktopLyrics.Close()
+	}
+
 	if n.coverRenderer != nil {
 		n.coverRenderer.Close()
 	}
@@ -396,6 +464,111 @@ func (n *Netease) CloseHook(_ *model.App) {
 
 func (n *Netease) Player() *Player {
 	return n.player
+}
+
+// DesktopLyrics returns the desktop lyrics controller.
+func (n *Netease) DesktopLyrics() desktop_lyrics.Controller {
+	return n.desktopLyrics
+}
+
+// GetDesktopLyricsLines returns the current lyrics lines for desktop display.
+// Returns the current line, the next line (with word-level data when YRC is available),
+// and the current index.
+func (n *Netease) GetDesktopLyricsLines() (curLine, nextLine desktop_lyrics.LyricLine, currentIndex int) {
+	if n.desktopLyrics == nil || n.lyricService == nil {
+		return desktop_lyrics.LyricLine{}, desktop_lyrics.LyricLine{}, -1
+	}
+
+	state := n.lyricService.State()
+	if !state.IsRunning {
+		return desktop_lyrics.LyricLine{}, desktop_lyrics.LyricLine{}, -1
+	}
+
+	// Helper to build display text including translation
+	buildText := func(content, translation string) string {
+		if translation != "" {
+			return content + "\n" + translation
+		}
+		return content
+	}
+
+	if state.YRCEnabled && len(state.YRCLines) > 0 {
+		idx := state.YRCLineIndex
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(state.YRCLines) {
+			idx = len(state.YRCLines) - 1
+		}
+
+		// Current line — with word data
+		if idx < len(state.YRCLines) {
+			line := state.YRCLines[idx]
+			var sb strings.Builder
+			words := make([]desktop_lyrics.LyricWord, len(line.Words))
+			for i, w := range line.Words {
+				sb.WriteString(w.Word)
+				words[i] = desktop_lyrics.LyricWord{
+					Word:      w.Word,
+					StartTime: w.StartTime,
+					EndTime:   w.EndTime,
+				}
+			}
+			curLine = desktop_lyrics.LyricLine{Text: buildText(sb.String(), line.TranslatedLyric), Words: words}
+		}
+
+		// Next line
+		nextIdx := idx + 1
+		if nextIdx < len(state.YRCLines) {
+			line := state.YRCLines[nextIdx]
+			var sb strings.Builder
+			nextWords := make([]desktop_lyrics.LyricWord, len(line.Words))
+			for i, w := range line.Words {
+				sb.WriteString(w.Word)
+				nextWords[i] = desktop_lyrics.LyricWord{
+					Word:      w.Word,
+					StartTime: w.StartTime,
+					EndTime:   w.EndTime,
+				}
+			}
+			nextLine = desktop_lyrics.LyricLine{Text: buildText(sb.String(), line.TranslatedLyric), Words: nextWords}
+		}
+
+		return curLine, nextLine, idx
+
+	} else if len(state.Fragments) > 0 {
+		idx := state.CurrentIndex
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(state.Fragments) {
+			idx = len(state.Fragments) - 1
+		}
+
+		// Current line — plain text (no word data for LRC)
+		if idx < len(state.Fragments) {
+			f := state.Fragments[idx]
+			trans := ""
+			if state.ShowTranslation {
+				trans = state.TranslatedFragments[f.StartTimeMs]
+			}
+			curLine = desktop_lyrics.LyricLine{Text: buildText(f.Content, trans)}
+		}
+
+		// Next line
+		if idx+1 < len(state.Fragments) {
+			f := state.Fragments[idx+1]
+			trans := ""
+			if state.ShowTranslation {
+				trans = state.TranslatedFragments[f.StartTimeMs]
+			}
+			nextLine = desktop_lyrics.LyricLine{Text: buildText(f.Content, trans)}
+		}
+
+		return curLine, nextLine, idx
+	}
+
+	return desktop_lyrics.LyricLine{}, desktop_lyrics.LyricLine{}, -1
 }
 
 // GetCoverWidth returns the cover image width in columns, or 0 if cover is disabled.
@@ -434,6 +607,7 @@ func (n *Netease) LoginCallback() error {
 		return errors.WithMessagef(err, "parse user err, code: %f, resp: %s", code, string(resp))
 	}
 	n.user = &user
+	n.trackManager.SetCloudUserID(user.UserId)
 
 	// 获取我喜欢的歌单
 	userPlaylists := service.UserPlaylistService{
@@ -462,4 +636,57 @@ func (n *Netease) LoginCallback() error {
 	go likelist.RefreshLikeList(user.UserId)
 
 	return nil
+}
+
+// showChangelogPopup reads the embedded CHANGELOG.md and displays it as a markdown popup.
+func showChangelogPopup(app *model.App) {
+	data, err := filex.ReadFileFromEmbed("embed/changelog.md")
+	if err != nil {
+		slog.Error("changelog load failure", slogx.Error(err))
+		return
+	}
+
+	popupWidth := min(max(app.WindowWidth()*70/100, 40), 120)
+
+	maxHeight := max(app.WindowHeight()*80/100, 10)
+
+	popup, err := model.NewMarkdownPopup(model.MarkdownPopupSpec{
+		Title:           "更新日志",
+		MarkdownContent: string(data),
+		MaxWidth:        popupWidth,
+		MaxHeight:       maxHeight,
+		Anchor:          model.AnchorCenter,
+		DisableResize:   false,
+		CloseKeys:       []string{"esc", "q"},
+	})
+	if err != nil {
+		slog.Error("changelog popup creation failure", slogx.Error(err))
+		return
+	}
+	app.ShowPopup(popup)
+	// Trigger a rerender so the popup appears immediately without waiting for a keypress
+	app.Rerender(true)
+}
+
+// Update intercepts system background-change messages to rebuild the StyleSet
+// from go-musicfox's ThemeRegistry with the correct dark/light variant.
+// Foxful-cli's built-in onBackgroundChanged handles SetDarkBackground and popup
+// cache invalidation; we override the StyleSet afterwards to use our theme files.
+func (n *Netease) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case tea.BackgroundColorMsg, uv.LightColorSchemeEvent, uv.DarkColorSchemeEvent:
+		// Let foxful-cli process the message first (SetDarkBackground, popup cache, etc.)
+		_, cmd := n.App.Update(msg)
+		// Rebuild StyleSet from our ThemeRegistry with correct dark/light variant
+		isDark := style.HasDarkBackground()
+		ss := configs.CurrentThemeRegistry().CurrentStyleSet(isDark)
+		if ss != nil {
+			style.SetStyleSet(*ss)
+			n.App.SetStyleSet(*ss)
+		}
+		return n, tea.Sequence(cmd, n.App.RerenderCmd(true))
+	default:
+		_, cmd := n.App.Update(msg)
+		return n, cmd
+	}
 }

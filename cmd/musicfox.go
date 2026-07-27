@@ -3,8 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
+	"strings"
 
 	"github.com/anhoder/foxful-cli/util"
 	neteaseutil "github.com/go-musicfox/netease-music/util"
@@ -14,7 +13,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/runtime"
 	"github.com/go-musicfox/go-musicfox/internal/types"
-	"github.com/go-musicfox/go-musicfox/utils/app"
+	mfoxapp "github.com/go-musicfox/go-musicfox/utils/app"
 	"github.com/go-musicfox/go-musicfox/utils/filex"
 	_ "github.com/go-musicfox/go-musicfox/utils/slogx"
 )
@@ -34,16 +33,29 @@ func musicfox() {
 	app.GOptsBinder = func(gf *gcli.Flags) {
 		gf.BoolOpt(&commands.GlobalOptions.PProfMode, "pprof", "p", false, "enable PProf mode")
 		gf.BoolOpt(&commands.GlobalOptions.DebugMode, "debug", "", false, "enable debug log level")
+		gf.BoolOpt(&commands.GlobalOptions.PureMode, "pure", "", false, "start with default config in a temporary directory")
 	}
 
-	// FIXME: 后续版本移除
-	if slices.Contains(os.Args, "migrate") {
-		app.Add(commands.NewMigrateCommand())
-		app.Run()
-		return
+	// --pure flag: start with a temporary directory as MUSICFOX_ROOT
+	if isFlagTrue("pure") {
+		pureDir, err := os.MkdirTemp("", "musicfox-pure-*")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to create temp dir for pure mode: %v\n", err)
+			os.Exit(1)
+		}
+		mfoxapp.SetupPureRoot(pureDir)
+		commands.GlobalOptions.PureMode = true
+		// 纯净模式下忽略会绕过 MUSICFOX_ROOT 的登录态环境变量，确保干净启动
+		_ = os.Unsetenv("MUSICFOX_COOKIE")
+		fmt.Fprintf(os.Stderr, "Pure mode enabled. Temp root: %s\n", pureDir)
 	}
 
 	loadConfig()
+
+	// Sync CLI --debug flag to AppConfig so it's visible to all packages.
+	if commands.GlobalOptions.DebugMode {
+		configs.AppConfig.Main.Debug = true
+	}
 
 	util.PrimaryColor = configs.AppConfig.Theme.PrimaryColor
 	var (
@@ -66,7 +78,7 @@ func musicfox() {
 	playerCommand := commands.NewPlayerCommand()
 	app.Add(playerCommand)
 	app.Add(commands.NewConfigCommand())
-	app.Add(commands.NewMigrateCommand())
+	app.Add(commands.NewResetCommand())
 	app.DefaultCommand(playerCommand.Name)
 
 	app.Run()
@@ -74,20 +86,7 @@ func musicfox() {
 
 // loadConfig 加载配置
 func loadConfig() {
-	configDir := app.ConfigDir()
-	configPath := app.ConfigFilePath()
-
-	// 检测旧版 INI 配置文件（migrate 命令不需要检测）
-	iniPath := filepath.Join(configDir, "go-musicfox.ini")
-	if _, err := os.Stat(iniPath); err == nil {
-		fmt.Fprintf(os.Stderr, "⚠ 检测到旧版 INI 配置文件\n")
-		fmt.Fprintf(os.Stderr, "新版本不再支持 INI 格式的配置文件，请运行以下命令进行迁移：\n")
-		fmt.Fprintf(os.Stderr, "  %s migrate\n\n", types.AppName)
-		fmt.Fprintf(os.Stderr, "或手动删除旧配置文件后重新运行：\n")
-		fmt.Fprintf(os.Stderr, "  rm %s\n\n", iniPath)
-		fmt.Fprintf(os.Stderr, "迁移完成后，应用将使用新的 TOML 格式配置文件。\n")
-		os.Exit(1)
-	}
+	configPath := mfoxapp.ConfigFilePath()
 
 	// 如果配置文件不存在，从内嵌文件复制
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
@@ -100,4 +99,25 @@ func loadConfig() {
 		panic(fmt.Sprintf("fatal: failed to load configuration: %v", err))
 	}
 	configs.AppConfig = cfg
+
+	// 加载主题文件（内置 + 用户自定义）
+	configs.LoadThemeRegistry(mfoxapp.ConfigDir())
+}
+
+// isFlagTrue checks whether a boolean flag is set to true in os.Args,
+// before gcli parses the flags. Handles --flag and --flag=true.
+func isFlagTrue(name string) bool {
+	prefix := "--" + name
+	for _, arg := range os.Args {
+		if arg == prefix {
+			return true
+		}
+		if after, ok := strings.CutPrefix(arg, prefix+"="); ok {
+			switch after {
+			case "true", "1", "yes":
+				return true
+			}
+		}
+	}
+	return false
 }
