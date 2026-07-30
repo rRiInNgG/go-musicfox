@@ -815,24 +815,31 @@ func renderPopupBody(lines []string, scrolling bool, offset, maxOffset, maxWidth
 		bodyWidth = min(bodyWidth, max(maxWidth-2, 1))
 	}
 
-	thumbLine := 0
-	if maxOffset > 0 {
-		thumbLine = offset * (len(lines) - 1) / maxOffset
-	}
 	lineStyle := lipgloss.NewStyle().MaxWidth(bodyWidth).Width(bodyWidth)
 	trackChar := styles.ScrollTrack.Render("│")
 	thumbChar := styles.ScrollThumb.Render("█")
 	output := make([]string, len(lines))
-	scrollbarLines := make([]string, len(lines))
 	for i, line := range lines {
 		output[i] = lineStyle.Render(line)
-		if i == thumbLine {
+	}
+	bodyStr := strings.Join(output, "\n")
+
+	// scrollbarLines must be sized to the actual (post-wrap) rendered line count,
+	// because lineStyle.Render may wrap a line into multiple lines.
+	renderedLines := strings.Split(bodyStr, "\n")
+	scrollbarLines := make([]string, len(renderedLines))
+	thumbIdx := 0
+	if maxOffset > 0 && len(renderedLines) > 1 {
+		thumbIdx = offset * (len(renderedLines) - 1) / maxOffset
+	}
+	for i := range scrollbarLines {
+		if i == thumbIdx {
 			scrollbarLines[i] = thumbChar
 		} else {
 			scrollbarLines[i] = trackChar
 		}
 	}
-	return strings.Join(output, "\n"), bodyWidth, scrollbarLines
+	return bodyStr, bodyWidth, scrollbarLines
 }
 
 func widestLine(lines []string) int {
@@ -867,6 +874,26 @@ func normalizePopupSurface(content string, surface color.Color) string {
 			}
 			cell.Style.Bg = surface
 			cell.Style.Attrs &^= uv.AttrReverse
+		}
+	}
+	return screen.Render()
+}
+
+// fillMissingBackground preserves rendered foregrounds, attributes, explicit
+// backgrounds, hyperlinks, and grapheme widths while filling transparent cells.
+func fillMissingBackground(content string, background color.Color) string {
+	if content == "" || background == nil {
+		return content
+	}
+
+	screen := popupStyledScreen(content)
+	for y := range screen.Lines {
+		for x := range screen.Lines[y] {
+			cell := screen.CellAt(x, y)
+			if cell == nil || cell.IsZero() || cell.Style.Bg != nil {
+				continue
+			}
+			cell.Style.Bg = background
 		}
 	}
 	return screen.Render()
@@ -996,7 +1023,7 @@ func (p *Popup) handleMouse(msg tea.MouseMsg) (bool, tea.Cmd) {
 				return true, hoverCmd
 			}
 			p.scrollOffset = min(p.scrollOffset+3, p.maxScrollOffset())
-			p.scrollThrottleUntil = now.Add(30 * time.Millisecond)
+			p.scrollThrottleUntil = now.Add(50 * time.Millisecond)
 			return true, hoverCmd
 		}
 		if len(p.actions) > 1 {
