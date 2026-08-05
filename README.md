@@ -47,17 +47,22 @@ go-musicfox 是用 Go 写的又一款网易云音乐命令行客户端，支持�
 
 ![UNM](previews/unm.png)
 
-#### 9. macOS 歌词显示
+#### 9. macOS 桌面歌词 + 频谱
 
 ![LyricsX](previews/lyricsX.gif)
 
 > [!IMPORTANT]
+> macOS 原生桌面歌词功能，支持：
+> - YRC 逐字高亮、自动滚动、拖拽定位
+> - 11种频谱可视化样式（柱状/镜像/胶囊/火焰/圆形/波形等）
+> - 完整的视觉定制（字体/颜色/阴影/圆角/透明度）
+> - 配置路径：`[main.lyric.desktopLyrics]`，详见 [changelog](./utils/filex/embed/changelog.md)
+
+#### 10. Windows 歌词显示
 > 需要满足以下条件：
 > 1. go-musicfox >= v3.7.7
 > 2. 下载和安装 [LyricsX 的 go-musicfox 的 fork 版本](https://github.com/go-musicfox/LyricsX/releases/latest)
 > 3. 在 LyricsX 设置中，打开`使用系统正在播放的应用`
-
-#### 10. Windows 歌词显示
 
 Windows 用户可以使用 [Lyricify Lite](https://docs.lyricify.app/lyricify-lite/getting-started/) 显示桌面歌词、任务栏歌词和灵动词岛。
 
@@ -68,6 +73,7 @@ Windows 用户可以使用 [Lyricify Lite](https://docs.lyricify.app/lyricify-li
 > 3. 确认配置文件中 `main.lyric.desktop.enable = true`
 > 4. 如需 go-musicfox 启动时自动拉起 Lyricify Lite，设置 `main.lyric.desktop.autoStart = true`；自动查找失败时可在 `main.lyric.desktop.command` 填写 Lyricify Lite 的绝对路径
 > 5. go-musicfox 会通过 Windows System Media Transport Controls（SMTC）上报歌曲信息和播放进度，启动 Lyricify Lite 后播放歌曲即可识别
+
 ## 安装
 
 <details>
@@ -669,11 +675,3 @@ See [CHANGELOG.md](./CHANGELOG.md)
 * ...
 
 [![Star History Chart](https://api.star-history.com/svg?repos=go-musicfox/go-musicfox&type=Date)](https://star-history.com/#go-musicfox/go-musicfox&Date)
-
-
-
-``` shell
-go mod tidy
-go mod vendor
-go run .\cmd
-```

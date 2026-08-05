@@ -66,6 +66,10 @@ type Netease struct {
 
 	playbarHoveredElement PlaybarElement
 
+	// Theme switch notification: update in-place when visible, recreate when expired.
+	themeNotifID    model.NotificationID
+	themeNotifTimer *time.Timer
+
 	desktopLyrics desktop_lyrics.Controller
 }
 
@@ -432,10 +436,14 @@ func (n *Netease) InitHook(_ *model.App) {
 				"debug", configs.AppConfig.Main.Debug,
 				"seenVersion", seen.Version,
 			)
-			if shouldShow {
-				if !configs.AppConfig.Main.Debug {
-					_ = table.SetByKVModel(storage.ChangelogSeen{Version: types.AppVersion}, storage.ChangelogSeen{})
+		if shouldShow {
+			if !configs.AppConfig.Main.Debug {
+				if err := table.SetByKVModel(storage.ChangelogSeen{}, storage.ChangelogSeen{Version: types.AppVersion}); err != nil {
+					slog.Error("changelog: failed to persist seen version", slogx.Error(err))
+				} else {
+					slog.Debug("changelog: persisted seen version", "version", types.AppVersion)
 				}
+			}
 				app := n.App
 				slog.Debug("changelog: scheduling AfterFunc", "hasApp", app != nil)
 				time.AfterFunc(max(configs.AppConfig.Startup.ToModel().LoadingDuration, time.Second)-750*time.Millisecond, func() {
@@ -651,7 +659,7 @@ func showChangelogPopup(app *model.App) {
 	maxHeight := max(app.WindowHeight()*80/100, 10)
 
 	popup, err := model.NewMarkdownPopup(model.MarkdownPopupSpec{
-		Title:           "更新日志",
+		Title:           types.AppVersion + " 更新日志",
 		MarkdownContent: string(data),
 		MaxWidth:        popupWidth,
 		MaxHeight:       maxHeight,
@@ -675,18 +683,52 @@ func showChangelogPopup(app *model.App) {
 func (n *Netease) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg.(type) {
 	case tea.BackgroundColorMsg, uv.LightColorSchemeEvent, uv.DarkColorSchemeEvent:
+		registry := configs.CurrentThemeRegistry()
+		syncActiveThemePair(n.App, registry)
 		// Let foxful-cli process the message first (SetDarkBackground, popup cache, etc.)
 		_, cmd := n.App.Update(msg)
 		// Rebuild StyleSet from our ThemeRegistry with correct dark/light variant
 		isDark := style.HasDarkBackground()
-		ss := configs.CurrentThemeRegistry().CurrentStyleSet(isDark)
+		ss := registry.CurrentStyleSet(isDark)
 		if ss != nil {
 			style.SetStyleSet(*ss)
 			n.App.SetStyleSet(*ss)
 		}
+		n.notifyThemeSwitch(n.App, "外观模式已切换", configs.CurrentThemeRegistry().CurrentName(isDark))
 		return n, tea.Sequence(cmd, n.App.RerenderCmd(true))
 	default:
 		_, cmd := n.App.Update(msg)
 		return n, cmd
 	}
+}
+
+func syncActiveThemePair(app *model.App, registry *configs.ThemeRegistry) {
+	dark, light, ok := registry.CurrentThemePair()
+	if ok {
+		app.SetThemePair(dark, light)
+	}
+}
+
+// notifyThemeSwitch shows or updates a theme switch notification.
+// If a previous notification is still visible, updates it in place.
+// If it has expired, creates a new one.
+func (n *Netease) notifyThemeSwitch(app *model.App, title, name string) {
+	const timeout = 4 * time.Second
+	spec := model.NotificationSpec{
+		Level:   model.NotificationInfo,
+		Title:   title,
+		Message: name,
+		Timeout: timeout,
+	}
+	if n.themeNotifID == 0 {
+		n.themeNotifID = app.Notify(spec)
+	} else {
+		app.UpdateNotification(n.themeNotifID, spec)
+	}
+	if n.themeNotifTimer != nil {
+		n.themeNotifTimer.Stop()
+	}
+	n.themeNotifTimer = time.AfterFunc(timeout, func() {
+		n.themeNotifID = 0
+	})
 }
