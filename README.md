@@ -790,3 +790,10 @@ See [CHANGELOG.md](./CHANGELOG.md)
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=go-musicfox/go-musicfox&type=date&legend=top-left&sealed_token=ZAtixBzEM1DC7Qb_x7HYTNMRwdWVEMvfdIf1dn6luTNC7vpVblPHzXHcA96fQ-DGGqRQSaVqgSPOU6aV7F_yK2rPlNEqJXG6uvK488Wd9BtQHTDLfKt4_s3y3O1NUElqoMtH8IcJHj2oYLr_-jq6v7K3nx47Udzs4BDC9eSZHRBac-7pVqfi8dZdWrPL" />
  </picture>
 </a>
+
+
+``` shell
+go mod tidy
+go mod vendor
+go run .\cmd
+```
