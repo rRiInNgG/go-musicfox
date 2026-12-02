@@ -131,6 +131,9 @@ type NotifyContent struct {
 	Level ToastLevel
 	// ActionLabel 非空且 Url 非空时，TUI toast 显示打开链接按钮。
 	ActionLabel string
+	// SkipInApp 为 true 时只发桌面通知，不弹 TUI 内 toast。
+	// 用于与播放栏信息重复、且在窄屏上会遮挡内容的通知（如切歌）。
+	SkipInApp bool
 }
 
 func Notify(content NotifyContent) {
@@ -166,8 +169,11 @@ func Notify(content NotifyContent) {
 		defer freedesktop_dbus.Close()
 		notfiy := freedesktop_dbus.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
 		call := notfiy.Call("org.freedesktop.Notifications.Notify", 0, types.AppName, uint32(0),
-			content.Icon, content.Title, content.Text, []string{},
-			map[string]dbus.Variant{}, int32(5000))
+			types.AppName, content.Title, content.Text, []string{},
+			map[string]dbus.Variant{
+				"desktop-entry": dbus.MakeVariant(types.AppName),
+				"image-path":    dbus.MakeVariant(content.Icon),
+			}, int32(5000))
 		// Notify spec  https://specifications.freedesktop.org/notification-spec/1.3/protocol.html#command-notify
 		if call.Err != nil {
 			log.Printf("connect org.freedesktop.Notifications failed: %+v", errors.WithStack(call.Err))

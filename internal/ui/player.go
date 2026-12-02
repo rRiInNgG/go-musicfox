@@ -22,6 +22,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/types"
 	"github.com/go-musicfox/go-musicfox/utils/app"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
+	"github.com/go-musicfox/go-musicfox/utils/likelist"
 	"github.com/go-musicfox/go-musicfox/utils/netease"
 	"github.com/go-musicfox/go-musicfox/utils/notify"
 	_struct "github.com/go-musicfox/go-musicfox/utils/struct"
@@ -295,9 +296,7 @@ func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
 		return
 	}
 
-	errorx.Go(func() {
-		p.lyricService.SetSong(context.Background(), song)
-	}, true)
+	p.lyricService.LoadSong(context.Background(), song)
 
 	p.Play(player.URLMusic{
 		URL:  url,
@@ -310,21 +309,32 @@ func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
 	p.reporter.ReportStart(song)
 
 	go notify.Notify(notify.NotifyContent{
-		Title:   "正在播放: " + song.Name,
-		Text:    fmt.Sprintf("%s - %s", song.ArtistName(), song.Album.Name),
-		Icon:    app.AddResizeParamForPicUrl(song.PicUrl, 60),
-		Url:     netease.WebUrlOfSong(song.Id),
-		GroupId: types.GroupID,
+		Title:     "正在播放: " + song.Name,
+		Text:      fmt.Sprintf("%s - %s", song.ArtistName(), song.Album.Name),
+		Icon:      app.AddResizeParamForPicUrl(song.PicUrl, 60),
+		Url:       netease.WebUrlOfSong(song.Id),
+		GroupId:   types.GroupID,
+		SkipInApp: suppressNowPlayingToast(p.netease.WindowHeight()),
 	})
 
 	p.playErrCount = 0
 }
 
 func (p *Player) StartPlay() {
-	if len(p.Playlist()) <= p.CurSongIndex() {
+	if index := p.CurSongIndex(); index < 0 || index >= len(p.Playlist()) {
 		return
 	}
 	p.PlaySong(p.CurSong(), DurationNext)
+}
+
+// SyncPlayingInfo pushes the current track and playback state to the system
+// remote control (MPRIS/Now Playing/SMTC). Call it after restoring the saved
+// playlist snapshot so the last song can be controlled right after startup.
+func (p *Player) SyncPlayingInfo() {
+	if p.stateHandler == nil {
+		return
+	}
+	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 }
 
 func (p *Player) Mode() types.Mode {
@@ -528,6 +538,7 @@ func (p *Player) Close() error {
 	p.reporter.ReportEnd(p.PlayedTime())
 
 	p.cancel()
+	p.lyricService.Stop()
 	if p.stateHandler != nil {
 		p.stateHandler.Release()
 	}
@@ -634,16 +645,36 @@ func (p *Player) SetVolume(volume int) {
 	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 }
 
+// resumeOrStart resumes when audio is already loaded; otherwise it starts the
+// current song from the beginning, which covers startup with a restored track.
+func (p *Player) resumeOrStart() {
+	if state := p.State(); state == types.Stopped || state == types.Unknown {
+		p.StartPlay()
+		return
+	}
+	p.Resume()
+}
+
+// toggleOrStart toggles play/pause when audio is loaded; otherwise it starts
+// the current song.
+func (p *Player) toggleOrStart() {
+	if state := p.State(); state == types.Stopped || state == types.Unknown {
+		p.StartPlay()
+		return
+	}
+	p.Toggle()
+}
+
 func (p *Player) handleControlSignal(signal CtrlSignal) {
 	switch signal.Type {
 	case CtrlPaused:
 		p.Pause()
 	case CtrlResume:
-		p.Resume()
+		p.resumeOrStart()
 	case CtrlStop:
 		p.Stop()
 	case CtrlToggle:
-		p.Toggle()
+		p.toggleOrStart()
 	case CtrlPrevious:
 		p.PreviousSong(true)
 	case CtrlNext:
@@ -676,6 +707,9 @@ func (p *Player) PlayingInfo() control.PlayingInfo {
 		State:          p.State(),
 		Volume:         p.Volume(),
 		TrackID:        song.Id,
+		QueueIndex:     p.CurSongIndex(),
+		QueueCount:     len(p.Playlist()),
+		Liked:          likelist.IsLikeSong(song.Id),
 		PicUrl:         song.PicUrl,
 		Name:           song.Name,
 		Album:          song.Album.Name,

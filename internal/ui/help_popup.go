@@ -7,6 +7,8 @@ import (
 
 	"github.com/anhoder/foxful-cli/model"
 
+	"github.com/anhoder/foxful-cli/symbol"
+
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/keybindings"
 	"github.com/go-musicfox/go-musicfox/internal/types"
@@ -31,7 +33,7 @@ func buildHelpMarkdown() string {
 
 	var sb strings.Builder
 	sb.WriteString("# go-musicfox 快捷键\n\n")
-	sb.WriteString("[进来给个 star ⭐️ 呗~](")
+	sb.WriteString("[进来给个 star " + symbol.Get(symbol.Star) + " 呗~](")
 	sb.WriteString(types.AppGithubUrl)
 	sb.WriteString(")\n\n")
 
@@ -78,18 +80,7 @@ func buildHelpMarkdown() string {
 // showHelpPopup 以 Markdown 弹窗展示帮助（快捷键说明），替代旧的整页帮助菜单。
 // 弹窗按终端尺寸限制为可滚动视口，支持鼠标滚动、Esc/q 关闭。
 func showHelpPopup(app *model.App) {
-	popupWidth := app.WindowWidth() * 70 / 100
-	if popupWidth < 40 {
-		popupWidth = 40
-	}
-	if popupWidth > 120 {
-		popupWidth = 120
-	}
-
-	maxHeight := app.WindowHeight() * 80 / 100
-	if maxHeight < 10 {
-		maxHeight = 10
-	}
+	popupWidth, maxHeight := responsivePopupSize(app.WindowWidth(), app.WindowHeight())
 
 	popup, err := model.NewMarkdownPopup(model.MarkdownPopupSpec{
 		Title:              " 帮助 ",
@@ -99,6 +90,7 @@ func showHelpPopup(app *model.App) {
 		MarkdownEmoji:      true,
 		MaxWidth:           popupWidth,
 		MaxHeight:          maxHeight,
+		ResizeFunc:         responsivePopupSize,
 		Anchor:             model.AnchorCenter,
 		DisableResize:      false,
 		CloseKeys:          []string{"esc", "q"},

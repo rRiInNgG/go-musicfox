@@ -1,0 +1,120 @@
+name: Nightly
+
+on:
+  schedule:
+    # 18:23 UTC / 02:23 Asia/Shanghai (next day).
+    - cron: "23 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine nightly version
+        id: version
+        run: |
+          stable_tag="$(git tag --list --sort=-version:refname | awk '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && !found { print; found = 1 }')"
+          if [[ -z "$stable_tag" ]]; then
+            echo "::error::No stable vMAJOR.MINOR.PATCH tag found"
+            exit 1
+          fi
+          version="${stable_tag#v}-nightly.$(date -u +%Y%m%d).$(git rev-parse --short=7 HEAD)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "Nightly v$version already exists; skipping build and publish."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check Homebrew publishing token
+        if: steps.version.outputs.build == 'true' && github.repository == 'go-musicfox/go-musicfox'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+        run: |
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "::error::ACCESS_TOKEN must have contents write access to go-musicfox/homebrew-go-musicfox"
+            exit 1
+          fi
+
+      - name: Login to GitHub Container Registry
+        if: steps.version.outputs.build == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Go
+        if: steps.version.outputs.build == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Set up nightly environment
+        if: steps.version.outputs.build == 'true'
+        env:
+          NIGHTLY_VERSION: ${{ steps.version.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+          LASTFM_KEY: ${{ secrets.LASTFM_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+        run: |
+          git tag "v$NIGHTLY_VERSION"
+          umask 077
+          printf '%s\n' \
+            "GORELEASER_CURRENT_TAG=v$NIGHTLY_VERSION" \
+            "MUSICFOX_NIGHTLY=true" \
+            "GITHUB_TOKEN=$GITHUB_TOKEN" \
+            "HOMEBREW_TAP_TOKEN=$HOMEBREW_TAP_TOKEN" \
+            "LASTFM_KEY=$LASTFM_KEY" \
+            "LASTFM_SECRET=$LASTFM_SECRET" > .release-env
+
+      - name: Build and publish nightly with GoReleaser
+        if: steps.version.outputs.build == 'true' && github.repository == 'go-musicfox/go-musicfox'
+        run: make release
+
+      - name: Build nightly without publishing on forks
+        if: steps.version.outputs.build == 'true' && github.repository != 'go-musicfox/go-musicfox'
+        run: make release-dry-run
+
+      - name: Upload nightly packages
+        if: steps.version.outputs.build == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: musicfox-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.apk
+            dist/*.pkg.tar.zst
+            dist/*_checksums.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove release environment
+        if: always()
+        run: rm -f .release-env

@@ -11,6 +11,8 @@ import (
 	"github.com/go-musicfox/netease-music/service"
 	"github.com/skratchdot/open-golang/open"
 
+	"github.com/anhoder/foxful-cli/symbol"
+
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
@@ -65,8 +67,9 @@ func formatQueueAndQuality(player *Player) string {
 	qualityName := qualityDisplayName(quality)
 
 	statusTextStyle := style.CurrentStyleSet().StatusBarText
-	return statusTextStyle.Foreground(util.GetPrimaryColor()).Render(musicfoxStatusBarLabel) +
-		statusTextStyle.Render(fmt.Sprintf(" · %s · %s", position, qualityName))
+	logoColor := configs.SafeGetForegroundColor(configs.GetCurrentAppColors().StatusBarLogo, util.GetPrimaryColor())
+	return statusTextStyle.Foreground(logoColor).Render(musicfoxStatusBarLabel) +
+		statusTextStyle.Render(" "+symbol.Get(symbol.Separator)+" "+position+" "+symbol.Get(symbol.Separator)+" "+qualityName)
 }
 
 type queueQualityStatusBarComponent struct {
