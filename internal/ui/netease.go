@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -20,6 +21,8 @@ import (
 	neteaseutil "github.com/go-musicfox/netease-music/util"
 	cookiejar "github.com/juju/persistent-cookiejar"
 	"github.com/pkg/errors"
+
+	"github.com/anhoder/foxful-cli/symbol"
 
 	"github.com/go-musicfox/go-musicfox/internal/automator"
 	"github.com/go-musicfox/go-musicfox/internal/composer"
@@ -66,11 +69,14 @@ type Netease struct {
 
 	playbarHoveredElement PlaybarElement
 
+	windowTitle *windowTitleController
+
 	// Theme switch notification: update in-place when visible, recreate when expired.
 	themeNotifID    model.NotificationID
 	themeNotifTimer *time.Timer
 
 	desktopLyrics desktop_lyrics.Controller
+	closeOnce     sync.Once
 }
 
 func NewNetease(app *model.App) *Netease {
@@ -113,8 +119,22 @@ func NewNetease(app *model.App) *Netease {
 
 	n.shareSvc = composer.NewShareService()
 	n.shareSvc.RegisterTemplates(configs.AppConfig.Share)
+	n.windowTitle = newWindowTitleController(n)
 
 	return n
+}
+
+// WindowTitleProgramOption lets the title controller queue OSC 2 updates
+// through the bubbletea program created by foxful-cli.
+func (n *Netease) WindowTitleProgramOption() tea.ProgramOption {
+	return n.windowTitle.programOption()
+}
+
+// Run starts the TUI and restores the terminal window title when it exits.
+func (n *Netease) Run() error {
+	err := n.App.Run()
+	n.windowTitle.close()
+	return err
 }
 
 func (n *Netease) Components() []model.Component {
@@ -147,6 +167,103 @@ func (n *Netease) SpectrumLines(main *model.Main) int {
 	return 0
 }
 
+// DynamicMenuBottomHeight returns the rows reserved below the menu. Menu rows
+// come first: lyrics (and spectrum) are reserved only when a full default page
+// of 10 entries still fits, so short terminals shrink or hide the lyric area
+// instead of the menu. windowWidth/windowHeight <= 0 return the pre-resize
+// estimate with every enabled component reserved.
+func (n *Netease) DynamicMenuBottomHeight(windowWidth, windowHeight int) int {
+	lyricRows := 0
+	if n.lyricRenderer != nil && n.lyricRenderer.isVisible {
+		lyricRows = DynamicMenuLyricLines
+	}
+	spectrumRows := 0
+	if n.spectrumOrSpectrogramEnabled() {
+		spectrumRows = DynamicMenuSpectrumLines
+	}
+
+	if windowHeight <= 0 {
+		return DynamicMenuOverhead + DynamicMenuBottomLines + lyricRows + spectrumRows
+	}
+
+	compact := windowHeight <= SmallScreenHeaderMaxRows
+	cols := 1
+	var opts *model.Options
+	if n.App != nil {
+		opts = n.App.Options()
+		if opts != nil && opts.DualColumn && windowWidth >= 75 {
+			cols = 2
+		}
+	}
+
+	// Mirror the framework's menu start row for the fit check.
+	start := windowHeight / 3
+	if compact {
+		start = min(start, SmallScreenMenuStartRow)
+	}
+	if start > 1 && opts != nil && opts.StatusBar != nil && opts.StatusBarPosition == model.StatusBarTop {
+		start--
+	}
+
+	// Tight playbar reservation (song info + progress + one gutter); the
+	// search/gap overhead is dropped so it does not compete with menu rows.
+	base := SongInfoLines + ProgressBarLines + 1
+	menuLinesNeed := (10 + cols - 1) / cols
+
+	if compact {
+		lyricRows = CompactLyricLines + 1
+	}
+
+	bottom := base
+	if lyricRows > 0 && windowHeight-start-bottom-lyricRows >= menuLinesNeed {
+		bottom += lyricRows
+	}
+	if spectrumRows > 0 && !compact && windowHeight-start-bottom-spectrumRows >= menuLinesNeed {
+		bottom += spectrumRows
+	}
+
+	// Never reserve so much that the menu drops below its minimum row count.
+	maxBottom := windowHeight - start - DynamicMenuMinMenuRows
+	if maxBottom < base {
+		maxBottom = base
+	}
+	return min(bottom, maxBottom)
+}
+
+func (n *Netease) spectrumOrSpectrogramEnabled() bool {
+	return (n.spectrumRenderer != nil && n.spectrumRenderer.IsEnabled()) ||
+		(n.spectrogramRenderer != nil && n.spectrogramRenderer.IsEnabled())
+}
+
+// SyncDynamicMenuBottomHeight recomputes the reserved bottom rows after a
+// terminal resize so short screens hand rows back to the menu.
+func (n *Netease) SyncDynamicMenuBottomHeight(windowWidth, windowHeight int) {
+	opts := n.App.Options()
+	if opts == nil || !opts.DynamicRowCount {
+		return
+	}
+	opts.BottomHeight = n.DynamicMenuBottomHeight(windowWidth, windowHeight)
+}
+
+// SyncLayoutForWindow adapts layout options to the current terminal height:
+// the dynamic bottom reserve, and a compact header on small screens (one blank
+// line above the menu title instead of the default h/3 spacing).
+func (n *Netease) SyncLayoutForWindow(windowWidth, windowHeight int) {
+	n.SyncDynamicMenuBottomHeight(windowWidth, windowHeight)
+
+	opts := n.App.Options()
+	if opts == nil || windowHeight <= 0 {
+		return
+	}
+	if windowHeight <= SmallScreenHeaderMaxRows {
+		opts.MaxMenuStartRow = SmallScreenMenuStartRow
+		return
+	}
+	if configs.AppConfig != nil {
+		opts.MaxMenuStartRow = configs.AppConfig.Theme.MaxTitleStartRow
+	}
+}
+
 // EffectiveWindowHeight returns the available content height, excluding the
 // status bar if present. Components should use this instead of WindowHeight()
 // for bottom-anchored layout to avoid overlapping the status bar.
@@ -174,6 +291,8 @@ func (n *Netease) InitHook(_ *model.App) {
 
 	// 注册 TUI 内 toast 回调（此时 App.Run 已启动，program 就绪）
 	n.registerToastHook()
+
+	n.windowTitle.start()
 
 	// 全局文件Jar
 	cookiePath := filepath.Join(dataDir, "cookie")
@@ -216,6 +335,11 @@ func (n *Netease) InitHook(_ *model.App) {
 	// 获取用户信息
 	errorx.Go(func() {
 		table := storage.NewTable()
+
+		// PUA glyphs have no terminal-side coverage query; ask the user once.
+		if config.Theme.SymbolPreset == symbol.NerdFont {
+			n.maybeNotifyNerdFontHint(table, config.Startup.ToModel().LoadingDuration)
+		}
 
 		// 获取用户信息
 		if jsonStr, err := table.GetByKVModel(storage.User{}); err == nil {
@@ -315,6 +439,11 @@ func (n *Netease) InitHook(_ *model.App) {
 			// 如果加载失败，记录错误但不影响启动
 			slog.Warn("Failed to load playlist state", slogx.Error(err))
 		}
+		// Sync the restored track to the system remote control so playback can
+		// be controlled after a silent startup without playing in-app first.
+		if n.player.CurSong().Id != 0 {
+			n.player.SyncPlayingInfo()
+		}
 		n.Rerender(false)
 
 		// 获取扩展信息
@@ -360,11 +489,11 @@ func (n *Netease) InitHook(_ *model.App) {
 				signInService := service.DailySigninService{}
 				signInService.Type = "0"
 				signInService.DailySignin()
-				notifyMsg += "手机✅ "
+				notifyMsg += "手机" + symbol.Get(symbol.SuccessBadge) + " "
 				// PC签到
 				signInService.Type = "1"
 				signInService.DailySignin()
-				notifyMsg += "PC✅ "
+				notifyMsg += "PC" + symbol.Get(symbol.SuccessBadge) + " "
 				// 云贝签到
 				yunbeiService := service.YunbeiService{}
 				result, err := yunbeiService.Sign()
@@ -372,16 +501,16 @@ func (n *Netease) InitHook(_ *model.App) {
 				var yunbeiResult string
 				if err != nil {
 					slog.Error("云贝签到网络/接口错误", slogx.Error(err))
-					yunbeiResult = "云贝:异常❌"
+					yunbeiResult = "云贝:异常" + symbol.Get(symbol.ErrorBadge)
 				} else if result.Code != 200 {
 					slog.Warn("云贝签到返回非200", "code", result.Code, "msg", result.Message)
-					yunbeiResult = "云贝:失败❌"
+					yunbeiResult = "云贝:失败" + symbol.Get(symbol.ErrorBadge)
 				} else {
 					if result.Data.YunbeiNum > 0 {
-						yunbeiResult = fmt.Sprintf("云贝:+%d✅", result.Data.YunbeiNum)
+						yunbeiResult = fmt.Sprintf("云贝:+%d%s", result.Data.YunbeiNum, symbol.Get(symbol.SuccessBadge))
 						slog.Info("云贝签到成功", "数量", result.Data.YunbeiNum)
 					} else {
-						yunbeiResult = "云贝:无奖励✅"
+						yunbeiResult = "云贝:无奖励" + symbol.Get(symbol.SuccessBadge)
 					}
 				}
 				notifyMsg += yunbeiResult
@@ -436,14 +565,14 @@ func (n *Netease) InitHook(_ *model.App) {
 				"debug", configs.AppConfig.Main.Debug,
 				"seenVersion", seen.Version,
 			)
-		if shouldShow {
-			if !configs.AppConfig.Main.Debug {
-				if err := table.SetByKVModel(storage.ChangelogSeen{}, storage.ChangelogSeen{Version: types.AppVersion}); err != nil {
-					slog.Error("changelog: failed to persist seen version", slogx.Error(err))
-				} else {
-					slog.Debug("changelog: persisted seen version", "version", types.AppVersion)
+			if shouldShow {
+				if !configs.AppConfig.Main.Debug {
+					if err := table.SetByKVModel(storage.ChangelogSeen{}, storage.ChangelogSeen{Version: types.AppVersion}); err != nil {
+						slog.Error("changelog: failed to persist seen version", slogx.Error(err))
+					} else {
+						slog.Debug("changelog: persisted seen version", "version", types.AppVersion)
+					}
 				}
-			}
 				app := n.App
 				slog.Debug("changelog: scheduling AfterFunc", "hasApp", app != nil)
 				time.AfterFunc(max(configs.AppConfig.Startup.ToModel().LoadingDuration, time.Second)-750*time.Millisecond, func() {
@@ -456,18 +585,22 @@ func (n *Netease) InitHook(_ *model.App) {
 }
 
 func (n *Netease) CloseHook(_ *model.App) {
-	_ = n.player.Close()
-	n.lastfm.Close()
+	n.closeOnce.Do(func() {
+		n.windowTitle.cancelUpdates()
 
-	if n.desktopLyrics != nil {
-		n.desktopLyrics.Close()
-	}
+		_ = n.player.Close()
+		n.lastfm.Close()
 
-	if n.coverRenderer != nil {
-		n.coverRenderer.Close()
-	}
+		if n.desktopLyrics != nil {
+			n.desktopLyrics.Close()
+		}
 
-	CloseGohookLogger()
+		if n.coverRenderer != nil {
+			n.coverRenderer.Close()
+		}
+
+		CloseGohookLogger()
+	})
 }
 
 func (n *Netease) Player() *Player {
@@ -654,15 +787,14 @@ func showChangelogPopup(app *model.App) {
 		return
 	}
 
-	popupWidth := min(max(app.WindowWidth()*70/100, 40), 120)
-
-	maxHeight := max(app.WindowHeight()*80/100, 10)
+	popupWidth, maxHeight := responsivePopupSize(app.WindowWidth(), app.WindowHeight())
 
 	popup, err := model.NewMarkdownPopup(model.MarkdownPopupSpec{
 		Title:           types.AppVersion + " 更新日志",
 		MarkdownContent: string(data),
 		MaxWidth:        popupWidth,
 		MaxHeight:       maxHeight,
+		ResizeFunc:      responsivePopupSize,
 		Anchor:          model.AnchorCenter,
 		DisableResize:   false,
 		CloseKeys:       []string{"esc", "q"},

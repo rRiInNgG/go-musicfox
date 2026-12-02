@@ -43,7 +43,9 @@ type mpvPlayer struct {
 	timer     *timex.Timer  // 播放位置追踪（参考 mpdPlayer）
 	musicChan chan URLMusic // 异步切歌信号（参考 mpdPlayer）
 
-	watchOnce sync.Once // 确保 watch 只启动一次
+	watchOnce   sync.Once // 确保 watch 只启动一次
+	closeOnce   sync.Once // 确保 Close 只执行一次
+	daemonGuard daemonProcessGuard
 
 	// 切歌watchdog（加固）：等待 file-loaded 事件确认切歌成功
 	songLoadedCh chan struct{}
@@ -95,6 +97,8 @@ func NewMpvPlayer(conf *MpvConfig) *mpvPlayer {
 
 // startDaemon 启动 mpv 守护进程（仅调用一次）
 func (p *mpvPlayer) startDaemon() error {
+	p.cleanupStaleDaemon()
+
 	args := []string{
 		"--no-video",                            // 无视频模式
 		"--no-terminal",                         // 不使用终端
@@ -121,12 +125,17 @@ func (p *mpvPlayer) startDaemon() error {
 		return fmt.Errorf("启动MPV失败: %v", err)
 	}
 	slog.Info("mpv daemon: mpv进程已启动", slog.Int("pid", p.cmd.Process.Pid))
+	if err := p.daemonGuard.assignProcess(p.cmd.Process.Pid); err != nil {
+		slog.Warn("mpv daemon: 绑定进程守护失败", slogx.Error(err))
+	}
 
 	// 等待 IPC 就绪
 	slog.Info("mpv daemon: 等待IPC就绪...")
 	if err := p.waitForIPC(); err != nil {
 		_ = p.cmd.Process.Kill()
 		_, _ = p.cmd.Process.Wait()
+		p.daemonGuard.close()
+		p.cmd = nil
 		return err
 	}
 	slog.Info("mpv daemon: IPC就绪")
@@ -375,19 +384,7 @@ func (p *mpvPlayer) watch() {
 					slog.Bool("isError", isError),
 				)
 
-				// 只有自然结束(eof)或出错才触发状态变更
-				if isEOF || isError {
-					slog.Info("mpv watch: 触发歌曲结束", slog.Bool("isEOF", isEOF))
-					if p.timer != nil {
-						slog.Debug("mpv watch: 停止timer")
-						p.timer.Stop()
-						p.timer = nil
-					}
-					p.setState(types.Stopped)
-					slog.Info("mpv watch: 状态已设为Stopped")
-				} else {
-					slog.Info("mpv watch: end-file忽略（非自然结束，可能是切歌中）")
-				}
+				p.handleEndFile(isEOF, isError)
 			}
 
 			// 切歌watchdog信号（加固）：file-loaded 表示新歌已成功加载
@@ -408,6 +405,29 @@ func (p *mpvPlayer) watch() {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// handleEndFile 处理 mpv 的 end-file 事件。
+//
+// 自然结束(eof)或出错时冻结播放计时器但不置空：UI 收到 Stopped 后会先切换到
+// 下一首，并在切换前用 PlayedTime() 上报本次播放时长。若在此处把 timer 置空，
+// PlayedTime() 只能返回 0，上报会被「已播放不足 20 秒」门槛静默丢弃。
+// 下一次 handleNewSong 会 Stop 并替换该 timer。
+func (p *mpvPlayer) handleEndFile(isEOF, isError bool) {
+	// 只有自然结束(eof)或出错才触发状态变更；stop/new-file 属于切歌/停止流程
+	if !isEOF && !isError {
+		slog.Info("mpv watch: end-file忽略（非自然结束，可能是切歌中）")
+		return
+	}
+
+	slog.Info("mpv watch: 触发歌曲结束", slog.Bool("isEOF", isEOF))
+	if p.timer != nil {
+		// 保留 timer 指针，仅冻结其累计时长，供紧随其后的上报读取。
+		slog.Debug("mpv watch: 暂停timer（保留供上报读取）")
+		p.timer.Pause()
+	}
+	p.setState(types.Stopped)
+	slog.Info("mpv watch: 状态已设为Stopped")
 }
 
 func buildMpvMediaTitle(music URLMusic) string {
@@ -484,6 +504,12 @@ func (p *mpvPlayer) closeIPCConn() {
 		p.ipcConn.Close()
 		p.ipcConn = nil
 	}
+}
+
+func (p *mpvPlayer) hasIPCConn() bool {
+	p.ipcMutex.Lock()
+	defer p.ipcMutex.Unlock()
+	return p.ipcConn != nil
 }
 
 // drainIPCConn 持续读取并丢弃命令连接上的数据（mpv事件 + 命令回包）。
@@ -741,48 +767,55 @@ func (p *mpvPlayer) DownVolume() {
 
 // Close 关闭播放器，发送 quit 命令并等待 mpv 退出
 func (p *mpvPlayer) Close() {
-	slog.Info("mpv Close: 开始关闭播放器")
+	p.closeOnce.Do(func() {
+		slog.Info("mpv Close: 开始关闭播放器")
 
-	// 停止 timer
-	if p.timer != nil {
-		slog.Debug("mpv Close: 停止timer")
-		p.timer.Stop()
-		p.timer = nil
-	}
-
-	// 关闭信号通道，通知 listen/watch 退出
-	if p.closeCh != nil {
-		slog.Debug("mpv Close: 关闭closeCh信号通道")
-		close(p.closeCh)
-		p.closeCh = nil
-	}
-
-	// 关闭 IPC 命令连接
-	p.closeIPCConn()
-
-	// 发送 quit 命令让 mpv 正常退出
-	slog.Info("mpv Close: 发送quit命令")
-	if err := p.sendCommand(`{ "command": ["quit"] }`); err != nil {
-		slog.Warn("mpv Close: quit命令发送失败（可能已断开）", slogx.Error(err))
-	}
-
-	// 等待 mpv 退出
-	if p.cmd != nil && p.cmd.Process != nil {
-		slog.Info("mpv Close: 等待mpv进程退出", slog.Int("pid", p.cmd.Process.Pid))
-		done := make(chan struct{})
-		go func() {
-			_, _ = p.cmd.Process.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-			slog.Info("mpv Close: mpv进程正常退出")
-		case <-time.After(3 * time.Second):
-			slog.Warn("mpv Close: 超时未退出，强制Kill")
-			_ = p.cmd.Process.Kill()
+		// 停止 timer
+		if p.timer != nil {
+			slog.Debug("mpv Close: 停止timer")
+			p.timer.Stop()
+			p.timer = nil
 		}
-		p.cmd = nil
-	}
 
-	slog.Info("mpv Close: 关闭完成")
+		// 关闭信号通道，通知 listen/watch 退出
+		if p.closeCh != nil {
+			slog.Debug("mpv Close: 关闭closeCh信号通道")
+			close(p.closeCh)
+			p.closeCh = nil
+		}
+
+		// 先通过现有 IPC 连接发送 quit 命令，再关闭命令连接，避免先关连接导致无效重连
+		if p.hasIPCConn() || p.cmd != nil {
+			slog.Info("mpv Close: 发送quit命令")
+			if err := p.sendCommand(`{ "command": ["quit"] }`); err != nil {
+				slog.Warn("mpv Close: quit命令发送失败（可能已断开）", slogx.Error(err))
+			}
+		}
+
+		// 关闭 IPC 命令连接
+		p.closeIPCConn()
+
+		// 等待 mpv 退出
+		if p.cmd != nil && p.cmd.Process != nil {
+			slog.Info("mpv Close: 等待mpv进程退出", slog.Int("pid", p.cmd.Process.Pid))
+			done := make(chan struct{})
+			go func() {
+				_, _ = p.cmd.Process.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+				slog.Info("mpv Close: mpv进程正常退出")
+			case <-time.After(3 * time.Second):
+				slog.Warn("mpv Close: 超时未退出，强制Kill")
+				_ = p.cmd.Process.Kill()
+				<-done
+			}
+			p.cmd = nil
+		}
+
+		p.daemonGuard.close()
+
+		slog.Info("mpv Close: 关闭完成")
+	})
 }

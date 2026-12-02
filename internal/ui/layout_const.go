@@ -167,22 +167,10 @@ const (
 
 	// ---- Song info constants / 歌曲信息常量 ----
 
-	// SongInfoPrefixBaseWidth is the base character width of the prefix
-	// area (mode indicator + volume + playing status icon) before the
-	// song name.
-	// 歌名前缀区域（播放模式指示器 + 音量 + 播放状态图标）的基础字符宽度。
-	SongInfoPrefixBaseWidth = 10
-
 	// MenuArrowWidth is the estimated width of the menu selection arrow
 	// (and its surrounding padding) that marks the currently selected item.
 	// 菜单选中项箭头（含周围内边距）的估算宽度。
 	MenuArrowWidth = 4
-
-	// SongInfoPrefixExtraWidth is the additional characters added to the
-	// prefix when there is sufficient menu start column space (for mode
-	// and volume display).
-	// 当菜单起始列空间充足时，额外添加到前缀的字符宽度（用于显示模式和音量）。
-	SongInfoPrefixExtraWidth = 12
 
 	// SongInfoHorizontalPadding is the total horizontal padding (2 on each
 	// side) used in centered-mode song info width calculations.
@@ -195,11 +183,6 @@ const (
 	// mode indicator row (within the fixed bottom area).
 	// 播放模式指示器行距窗口底部的偏移量（位于底部固定区域内）。
 	PlayModeRowOffset = 3
-
-	// PlayModeClickWidth is the width (columns) of the clickable play mode
-	// indicator area from MenuStartColumn.
-	// 可点击的播放模式指示器区域距 MenuStartColumn 的宽度（列）。
-	PlayModeClickWidth = 5
 
 	// DualColumnWindowThreshold is the minimum window width for the
 	// dual-column layout to use a max-width column (44 cols).
@@ -234,6 +217,26 @@ const (
 	// 仅用于 BottomHeight 预估值；实际频谱高度由 SpectrumRenderer.layout()
 	// 根据可用空间自适应决定。
 	DynamicMenuSpectrumLines = 8 + 2*SpectrumVerticalPadding
+
+	// DynamicMenuCompactLyricMaxRows is the terminal height below which dynamic
+	// menu mode reserves the compact lyric block instead of the full one.
+	// 动态菜单模式在终端高度低于该值时按紧凑歌词预留行数。
+	DynamicMenuCompactLyricMaxRows = 24
+
+	// DynamicMenuMinMenuRows is the minimum number of menu rows dynamic menu
+	// mode keeps when narrowing the bottom reserve on short terminals.
+	// 动态菜单模式下收窄底部预留时至少保留的菜单行数。
+	DynamicMenuMinMenuRows = 3
+
+	// SmallScreenHeaderMaxRows is the terminal height at or below which the
+	// header collapses to one blank line above the menu title.
+	// 终端高度不超过该值时，头部只保留菜单标题上方一行空白。
+	SmallScreenHeaderMaxRows = 24
+
+	// SmallScreenMenuStartRow caps the menu start row on small screens so
+	// computeTitleStartRow lands on 2 (one blank line).
+	// 小屏下菜单起始行上限，使标题区只保留一行空白。
+	SmallScreenMenuStartRow = 5
 
 	// DynamicMenuBottomLines is the number of rows at the bottom after the
 	// spectrum in dynamic menu mode: song info + progress + extra spacing.

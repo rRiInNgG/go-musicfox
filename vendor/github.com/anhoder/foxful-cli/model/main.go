@@ -18,6 +18,8 @@ import (
 	"github.com/anhoder/foxful-cli/util"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+
+	"github.com/anhoder/foxful-cli/symbol"
 )
 
 type Main struct {
@@ -260,11 +262,9 @@ func (m *Main) computeTitleStartRow() int {
 			titleStartRow = 2
 		}
 	} else if !m.options.WhetherDisplayTitle && m.menuStartRow > 1 {
-		if m.menuStartRow > 3 {
-			titleStartRow = m.menuStartRow - 3
-		} else {
-			titleStartRow = 2
-		}
+		// Keep at least one blank line between the top bar and the menu title;
+		// menuStartRow == 4 used to collapse the gap to zero.
+		titleStartRow = max(2, m.menuStartRow-3)
 	}
 	return titleStartRow
 }
@@ -416,15 +416,15 @@ func (m *Main) Update(msg tea.Msg, a *App) (Page, tea.Cmd) {
 		if m.statusBar != nil {
 			bottomHeight++
 		}
+		// A menu page must never claim more rows than remain above the reserved
+		// bottom area: on short terminals the menu yields rows to the playbar
+		// and lyrics instead of pushing them off-screen.
+		maxEntries := (msg.Height - m.menuStartRow - bottomHeight) * m.getNumColumns()
+		maxEntries = max(maxEntries, 1)
 		if m.options.DynamicRowCount {
-			maxEntries := (msg.Height - m.menuStartRow - bottomHeight) * m.getNumColumns()
-			if maxEntries > 10 {
-				m.menuPageSize = maxEntries
-			} else {
-				m.menuPageSize = 10
-			}
+			m.menuPageSize = maxEntries
 		} else {
-			m.menuPageSize = 10
+			m.menuPageSize = min(10, maxEntries)
 		}
 
 		// Compute actual menu list start row and bottom row for hit-testing
@@ -433,7 +433,7 @@ func (m *Main) Update(msg tea.Msg, a *App) (Page, tea.Cmd) {
 		// Leading rows before the menu list:
 		// - Title bar (if displayed): 1 row
 		// - Status bar at top (if configured): 1 row (replaces title bar, same layout effect)
-		// - Filler blank lines: strings.Repeat("\n", titleStartRow-1) → getLines produces titleStartRow parts
+		// - Filler blank rows: titleStartRow-1 rows (a single "" is one row)
 		// - Menu title: 1 row
 		// - Gap "": empty string renders as 1 visual row in JoinVertical
 		leadingRows := 0
@@ -446,7 +446,7 @@ func (m *Main) Update(msg tea.Msg, a *App) (Page, tea.Cmd) {
 			leadingRows++
 		}
 		if titleStartRow > 1 {
-			leadingRows += titleStartRow
+			leadingRows += titleStartRow - 1
 		}
 		leadingRows += 2 // menu title (1) + gap "" (1 visual row, see line 429)
 
@@ -462,6 +462,11 @@ func (m *Main) Update(msg tea.Msg, a *App) (Page, tea.Cmd) {
 			maxPage := int(math.Ceil(float64(len(m.menuList)) / float64(m.menuPageSize)))
 			if m.menuCurPage > maxPage {
 				m.menuCurPage = maxPage
+			}
+			// A smaller page can leave the selection past the current page end;
+			// follow it so the highlighted item stays visible after a resize.
+			if m.selectedIndex >= m.menuCurPage*m.menuPageSize {
+				m.menuCurPage = m.selectedIndex/m.menuPageSize + 1
 			}
 		}
 		return m, a.RerenderCmd(true)
@@ -552,7 +557,9 @@ func (m *Main) View(a *App) string {
 
 		// Vertical gap to menu title row.
 		if titleStartRow > 1 {
-			sections = append(sections, strings.Repeat("\n", max(0, titleStartRow-1)))
+			// A section with N newlines renders N+1 rows, so N-2 newlines give
+			// exactly titleStartRow-1 blank rows (an empty string is one row).
+			sections = append(sections, strings.Repeat("\n", max(0, titleStartRow-2)))
 		}
 		sections = append(sections, m.menuTitleViewContent(a, mt))
 
@@ -940,8 +947,8 @@ func (m *Main) buildBreadcrumb() *MenuItem {
 		return &MenuItem{Title: ""}
 	}
 
-	// Join with " > " separator
-	breadcrumb := strings.Join(parts, " > ")
+	// Join ancestors using the preset's navigation separator.
+	breadcrumb := strings.Join(parts, symbolSurround(symbol.Get(symbol.BreadcrumbSeparator)))
 
 	// Truncate if too long (optional: could implement smart truncation here)
 	return &MenuItem{Title: breadcrumb, Subtitle: ""}
@@ -976,27 +983,13 @@ func (m *Main) tabIndexAt(x, y int, a *App) int {
 	// Match the rendering logic from tabs.go renderTabBar()
 	ss := style.CurrentStyleSet()
 
-	activeTabBorder := lipgloss.Border{
-		Top:         "─",
-		Bottom:      " ",
-		Left:        "│",
-		Right:       "│",
-		TopLeft:     "╭",
-		TopRight:    "╮",
-		BottomLeft:  "┘",
-		BottomRight: "└",
-	}
-
-	tabBorder := lipgloss.Border{
-		Top:         "─",
-		Bottom:      "─",
-		Left:        "│",
-		Right:       "│",
-		TopLeft:     "╭",
-		TopRight:    "╮",
-		BottomLeft:  "┴",
-		BottomRight: "┴",
-	}
+	activeTabBorder := style.SymbolBorder(symbol.Current())
+	activeTabBorder.Bottom = " "
+	activeTabBorder.BottomLeft = symbol.Get(symbol.TabNotchLeft)
+	activeTabBorder.BottomRight = symbol.Get(symbol.TabNotchRight)
+	tabBorder := style.SymbolBorder(symbol.Current())
+	tabBorder.BottomLeft = symbol.Get(symbol.JunctionBottom)
+	tabBorder.BottomRight = symbol.Get(symbol.JunctionBottom)
 
 	borderColor := ss.SelectedItem.GetForeground()
 	if !m.tabs.Focused() {
@@ -1043,19 +1036,19 @@ func (m *Main) tabIndexAt(x, y int, a *App) int {
 
 // TitleView renders the app name as a decorative bar with dashes on both sides.
 func (m *Main) TitleView(a *App) string {
-	appName := " " + m.options.AppName + " "
-	w := a.WindowWidth()
+	w := max(0, a.WindowWidth())
+	appName := ansi.Truncate(" "+m.options.AppName+" ", w, "")
 	titleLen := layout.Width(appName)
 	prefixLen := (w - titleLen) / 2
 	suffixLen := w - prefixLen - titleLen
 
 	var b strings.Builder
 	if prefixLen > 0 {
-		b.WriteString(strings.Repeat("─", prefixLen))
+		b.WriteString(strings.Repeat(symbol.Get(symbol.Horizontal), prefixLen))
 	}
 	b.WriteString(appName)
 	if suffixLen > 0 {
-		b.WriteString(strings.Repeat("─", suffixLen))
+		b.WriteString(strings.Repeat(symbol.Get(symbol.Horizontal), suffixLen))
 	}
 	ss := style.CurrentStyleSet()
 	return ss.Title.Inherit(ss.AppBackground).Render(b.String())
@@ -1065,10 +1058,25 @@ func (m *Main) TitleView(a *App) string {
 // to the menu title when inside a submenu.
 func (m *Main) backButtonIcon() string {
 	ss := style.CurrentStyleSet()
+	st := ss.BackButton
 	if m.hoveredBackButton {
-		return ss.BackButtonHover.Render("←")
+		st = ss.BackButtonHover
 	}
-	return ss.BackButton.Render("←")
+	// Paint the icon cell explicitly: its foreground SGR resets any background
+	// inherited from the enclosing row, which would leave a transparent cell
+	// (terminal/cover bleed-through) in opaque themes.
+	if bg := ss.AppBackground.GetBackground(); bg != nil {
+		if _, transparent := bg.(lipgloss.NoColor); !transparent {
+			// lipgloss reports an unset background as the NoColor sentinel
+			// rather than nil, so treat that as "no themed background".
+			cur := st.GetBackground()
+			_, curTransparent := cur.(lipgloss.NoColor)
+			if cur == nil || curTransparent {
+				st = st.Background(bg)
+			}
+		}
+	}
+	return st.Render(symbol.Get(symbol.Back))
 }
 
 // menuTitleViewContent renders the menu title content string.
@@ -1083,67 +1091,57 @@ func (m *Main) menuTitleViewContent(a *App, menuTitle *MenuItem) string {
 	startCol := m.menuStartColumn
 	ss := style.CurrentStyleSet()
 
-	showBack := m.menuStack.Len() > 0
-	realString := menuTitle.OriginString()
+	showBack := m.menuStack.Len() > 0 && backButtonWidth() > 0
 	formatString := menuTitle.String()
 
 	// In centerEverything mode, center the title without fixed width padding
 	if m.options.CenterEverything {
-		var titleText string
-		if lipgloss.Width(realString) > windowWidth-4 {
-			tmp := *menuTitle
-			titleLen := lipgloss.Width(tmp.Title)
-			subTitleLen := lipgloss.Width(tmp.Subtitle)
-			maxTitleLen := windowWidth - 4
-			if titleLen >= maxTitleLen-1 {
-				tmp.Title = lipgloss.NewStyle().MaxWidth(maxTitleLen - 1).Render(tmp.Title)
-				tmp.Subtitle = ""
-			} else if subTitleLen >= maxTitleLen-titleLen-1 {
-				tmp.Subtitle = lipgloss.NewStyle().MaxWidth(maxTitleLen - titleLen - 1).Render(tmp.Subtitle)
-			}
-			titleText = tmp.String()
-		} else {
-			titleText = formatString
+		maxTitleWidth := max(windowWidth-4, 0)
+		if showBack {
+			maxTitleWidth = max(min(maxTitleWidth, windowWidth-backButtonWidth()), 0)
 		}
+		titleText := ansi.Truncate(formatString, maxTitleWidth, "")
 		styledTitle := ss.MenuTitle.Render(titleText)
 
+		content := styledTitle
 		if showBack {
-			backIcon := m.backButtonIcon()
-			sep := ss.AppBackground.Render(" ")
-			content := backIcon + sep + styledTitle
-			return layout.Place(windowWidth, 1, lipgloss.Center, lipgloss.Top, content)
+			content = m.backButtonIcon() + ss.AppBackground.Render(" ") + styledTitle
 		}
-		return layout.Place(windowWidth, 1, lipgloss.Center, lipgloss.Top, styledTitle)
+		content = ansi.Truncate(content, max(windowWidth, 0), "")
+		// Center manually: layout.Place pads with unstyled spaces, which fall
+		// back to the terminal background and leave holes in opaque themes.
+		gap := max(windowWidth-lipgloss.Width(content), 0)
+		left := gap / 2
+		right := gap - left
+		var b strings.Builder
+		if left > 0 {
+			b.WriteString(ss.AppBackground.Render(strings.Repeat(" ", left)))
+		}
+		b.WriteString(content)
+		if right > 0 {
+			b.WriteString(ss.AppBackground.Render(strings.Repeat(" ", right)))
+		}
+		return b.String()
 	}
 
 	// Default left-aligned mode
-	maxLen := windowWidth - startCol
-	var titleText string
-	if lipgloss.Width(realString) > maxLen {
-		tmp := *menuTitle
-		titleLen := lipgloss.Width(tmp.Title)
-		subTitleLen := lipgloss.Width(tmp.Subtitle)
-		if titleLen >= maxLen-1 {
-			tmp.Title = lipgloss.NewStyle().Width(maxLen - 1).MaxWidth(maxLen - 1).Render(tmp.Title)
-			tmp.Subtitle = ""
-		} else if subTitleLen >= maxLen-titleLen-1 {
-			tmp.Subtitle = lipgloss.NewStyle().Width(maxLen - titleLen - 1).MaxWidth(maxLen - titleLen - 1).Render(tmp.Subtitle)
-		}
-		titleText = tmp.String()
-	} else {
-		titleText = lipgloss.NewStyle().Inherit(ss.AppBackground).Width(maxLen).Render(formatString)
+	if showBack {
+		startCol = max(startCol, backButtonWidth())
 	}
+	maxLen := max(windowWidth-startCol, 0)
+	titleText := ansi.Truncate(formatString, maxLen, "")
+	titleText = lipgloss.NewStyle().Inherit(ss.AppBackground).Width(maxLen).Render(titleText)
 
 	styledTitle := ss.MenuTitle.Render(titleText)
 
 	if showBack {
 		backIcon := m.backButtonIcon()
-		padding := startCol - backButtonWidth
+		padding := startCol - backButtonWidth()
 		if padding < 0 {
 			padding = 0
 		}
 		sep := ss.AppBackground.Render(" ")
-		return lipgloss.NewStyle().Inherit(ss.AppBackground).Render(strings.Repeat(" ", padding) + backIcon + sep + styledTitle)
+		return lipgloss.NewStyle().Inherit(ss.AppBackground).Render(ansi.Truncate(strings.Repeat(" ", padding)+backIcon+sep+styledTitle, max(windowWidth, 0), ""))
 	}
 
 	if startCol > 0 {
@@ -1169,6 +1167,9 @@ func (m *Main) getNumColumns() int {
 }
 
 func (m *Main) forceEntryLength(item *MenuItem, targetLength int) string {
+	if targetLength <= 0 {
+		return ""
+	}
 	// Case 1:
 	// Only enough space for the main title. Not enough width for subtitle.
 	titleWidth := layout.Width(item.Title)
@@ -1185,10 +1186,12 @@ func (m *Main) forceEntryLength(item *MenuItem, targetLength int) string {
 			Render(title)
 	}
 	// Case 2:
-	// Enough space for everything.
+	// Enough space for everything. Keep the content plain: the caller applies
+	// the menu/subtitle backgrounds over the whole entry, so any styles baked
+	// in here would reset that background mid-entry.
 	fullWidth := layout.Width(item.OriginString())
 	if fullWidth <= targetLength {
-		return lipgloss.NewStyle().Width(targetLength).Render(item.OriginString())
+		return lipgloss.NewStyle().Width(targetLength).Render(item.Title + " " + item.Subtitle)
 	}
 	// Case 3:
 	// Enough space for main title. Need to scroll subtitle.
@@ -1210,7 +1213,7 @@ func (m *Main) forceEntryLength(item *MenuItem, targetLength int) string {
 		currentWidth += rw
 	}
 	subtitle := lipgloss.NewStyle().Width(subtitleSpace).MaxWidth(subtitleSpace).Render(string(s))
-	return item.Title + style.CurrentStyleSet().AppBackground.Render(" ") + style.CurrentStyleSet().Subtitle.Render(subtitle)
+	return item.Title + " " + subtitle
 }
 
 func (m *Main) formatEntry(item *MenuItem, index int, targetLength int) string {
@@ -1220,58 +1223,40 @@ func (m *Main) formatEntry(item *MenuItem, index int, targetLength int) string {
 	ss := style.CurrentStyleSet()
 	selected := m.isSelected(index)
 
-	fmtStart := "    "
+	selectedPrefix := symbolSuffix(symbol.Get(symbol.MenuSelection))
+	fmtStart := strings.Repeat(" ", lipgloss.Width(ss.MenuSelectedSepLeft)+lipgloss.Width(selectedPrefix))
 	if selected {
-		// No leading space: leftSep(1) + "=> "(3) == unselected "    "(4), so the
-		// index column aligns between selected and unselected rows.
-		fmtStart = "=> "
+		fmtStart = selectedPrefix
 	}
 
-	// Reserve the left separator in the content budget. The right separator
-	// replaces trailing padding when available, or gets a dedicated cell.
+	// Reserve both separators before fitting the content into the row.
 	var leftSep, rightSep string
 	leftSepWidth, rightSepWidth := 0, 0
 	if selected {
 		leftSep = ss.MenuSelectedSepLeft
-		if leftSep == "" {
-			leftSep = " "
-		}
 		rightSep = ss.MenuSelectedSepRight
-		if rightSep == "" {
-			rightSep = " "
-		}
+		leftSep = ansi.Truncate(leftSep, max(targetLength, 0), "")
 		leftSepWidth = lipgloss.Width(leftSep)
+		rightSep = ansi.Truncate(rightSep, max(targetLength-leftSepWidth, 0), "")
 		rightSepWidth = lipgloss.Width(rightSep)
 	}
 
-	// Overhead before the title: prefix width + ". " (2) + the left
-	// separator. The right separator uses trailing padding or an extra cell.
-	titleLength := targetLength - m.getMaxIndexWidth() - lipgloss.Width(fmtStart) - 2 - leftSepWidth
+	// Keep the marker and index inside the remaining content budget.
+	titleLength := max(targetLength-m.getMaxIndexWidth()-lipgloss.Width(fmtStart)-2-leftSepWidth-rightSepWidth, 0)
 	songEntry := fmt.Sprintf(
 		fmt.Sprintf("%s%%%dd. %%s", fmtStart, m.getMaxIndexWidth()),
 		index,
 		m.forceEntryLength(item, titleLength))
+	songEntry = ansi.Truncate(songEntry, max(targetLength-leftSepWidth-rightSepWidth, 0), "")
 	if selected {
 		// Arc glyphs: foreground = selected background, background = surrounding
 		// (menu) background, forming rounded caps against the row's fill cells.
 		selBg := ss.SelectedItem.GetBackground()
 		sepBg := ss.MenuItem.GetBackground()
 		sepStyle := lipgloss.NewStyle().Foreground(selBg).Background(sepBg)
-		rightSepView := ""
-		if rightSepWidth > 0 {
-			plainEntry := ansi.Strip(songEntry)
-			trimmedEntry := strings.TrimRightFunc(plainEntry, unicode.IsSpace)
-			trailingSpaceWidth := runewidth.StringWidth(plainEntry) - runewidth.StringWidth(trimmedEntry)
-			if trailingSpaceWidth >= rightSepWidth {
-				songEntry = ansi.Truncate(songEntry, ansi.StringWidth(songEntry)-rightSepWidth, "")
-			}
-			rightSepView = sepStyle.Render(rightSep)
-		}
-		return sepStyle.Render(leftSep) +
-			ss.SelectedItem.Render(songEntry) +
-			rightSepView
+		return sepStyle.Render(leftSep) + ss.SelectedItem.Render(songEntry) + sepStyle.Render(rightSep)
 	}
-	return songEntry
+	return ss.MenuItem.Render(ansi.Truncate(songEntry, max(targetLength, 0), ""))
 }
 
 func (m *Main) centeredMenuView(a *App, lines int) string {
@@ -1300,7 +1285,14 @@ func (m *Main) centeredMenuView(a *App, lines int) string {
 	// item may append a dedicated right-separator cell; centering its actual
 	// width would shift the title one column left.
 	rowStartColumn := max((a.windowWidth-entryLength*m.getNumColumns())/2, 0)
-	rowStyle := lipgloss.NewStyle().Width(a.windowWidth)
+	// Pad the row's leading/trailing cells explicitly with the app background:
+	// lipgloss width padding lands after the entries' own SGR resets, so those
+	// cells would otherwise fall back to the terminal background.
+	rowBg := style.CurrentStyleSet().AppBackground
+	leftPad := ""
+	if rowStartColumn > 0 {
+		leftPad = rowBg.Render(strings.Repeat(" ", rowStartColumn))
+	}
 
 	var rows []string
 	for i := 0; i < lines; i++ {
@@ -1328,7 +1320,11 @@ func (m *Main) centeredMenuView(a *App, lines int) string {
 			}
 			row = layout.JoinHorizontal(lipgloss.Center, row, right)
 		}
-		rows = append(rows, rowStyle.Render(strings.Repeat(" ", rowStartColumn)+row))
+		row = leftPad + row
+		if pad := a.WindowWidth() - ansi.StringWidth(row); pad > 0 {
+			row += rowBg.Render(strings.Repeat(" ", pad))
+		}
+		rows = append(rows, row)
 	}
 	return layout.JoinVertical(lipgloss.Left, rows...)
 }
@@ -1412,16 +1408,7 @@ func truncateVisualWidth(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	var width int
-	for i, r := range runes {
-		rw := runewidth.RuneWidth(r)
-		if width+rw > maxWidth {
-			return string(runes[:i])
-		}
-		width += rw
-	}
-	return s
+	return ansi.Truncate(s, maxWidth, "")
 }
 
 // menuItemViewCacheEntry 是 menuItemView 单行渲染的缓存条目。键是渲染输入
@@ -1486,10 +1473,14 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 		titleStyle = ss.SelectedItem
 	}
 
+	marker := symbol.Get(symbol.MenuSelection)
+	prefix := symbolSuffix(marker)
+	prefixWidth := max(4, lipgloss.Width(prefix)+lipgloss.Width(ss.MenuSelectedSepLeft))
 	if isSelected {
-		menuTitle = fmt.Sprintf(fmt.Sprintf("=> %%%dd. %%s", maxIndexWidth), index, m.menuList[index].Title)
+		prefix += strings.Repeat(" ", max(0, prefixWidth-lipgloss.Width(ss.MenuSelectedSepLeft)-lipgloss.Width(prefix)))
+		menuTitle = fmt.Sprintf("%s%*d. %s", prefix, maxIndexWidth, index, m.menuList[index].Title)
 	} else {
-		menuTitle = fmt.Sprintf(fmt.Sprintf("    %%%dd. %%s", maxIndexWidth), index, m.menuList[index].Title)
+		menuTitle = fmt.Sprintf("%s%*d. %s", strings.Repeat(" ", prefixWidth), maxIndexWidth, index, m.menuList[index].Title)
 		// if len(m.menuList[index].Subtitle) != 0 {
 		menuTitle += " "
 		// }
@@ -1513,13 +1504,7 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 	menuSubtitleLen := lipgloss.Width(m.menuList[index].Subtitle)
 
 	leftSep := ss.MenuSelectedSepLeft
-	if leftSep == "" {
-		leftSep = " "
-	}
 	rightSep := ss.MenuSelectedSepRight
-	if rightSep == "" {
-		rightSep = " "
-	}
 
 	if isSelected {
 		separatorBudget := max(itemMaxLen, 0)
@@ -1703,6 +1688,15 @@ func (m *Main) menuLineView(a *App, line int) string {
 		row = lipgloss.NewStyle().Inherit(style.CurrentStyleSet().AppBackground).PaddingLeft(m.menuStartColumn - 4).Render(row)
 	}
 
+	// Pad the assembled row to the window width with the app background before
+	// it is joined into the frame. Block joining (layout.JoinVertical) pads
+	// shorter lines with unstyled spaces, which would leave the trailing cells
+	// transparent and expose the terminal background (#676: the 4-column black
+	// block on the right of single-column and narrow dual-column menus).
+	if pad := a.WindowWidth() - ansi.StringWidth(row); pad > 0 {
+		row += style.CurrentStyleSet().AppBackground.Render(strings.Repeat(" ", pad))
+	}
+
 	// Store the assembled row, with the same cap as the
 	// per-item cache: page changes invalidate naturally via the key fields.
 	if m.menuLineCache == nil {
@@ -1742,31 +1736,40 @@ func (m *Main) getPageStartIndex() int {
 }
 
 func (m *Main) getMaxIndexWidth() int {
-	return int(math.Log10(float64((m.menuPageSize*m.menuCurPage)-1))) + 1
+	// A page holding one entry ends at index 0; log10(0) is -Inf and would
+	// corrupt the Sprintf format string used for menu items.
+	lastIndex := m.menuPageSize*m.menuCurPage - 1
+	if lastIndex <= 0 {
+		return 1
+	}
+	return int(math.Log10(float64(lastIndex))) + 1
 }
 
 // backButtonWidth is the display width of the back button icon including padding.
-const backButtonWidth = 2 // "←"
+func backButtonWidth() int { return lipgloss.Width(symbolSuffix(symbol.Get(symbol.Back))) }
 
 // menuTitleY returns the 0-indexed Y position of the menu title row in the
 // rendered output. Used for mouse hit-testing the back button.
 func (m *Main) menuTitleY() int {
-	y := m.computeTitleStartRow()
+	// titleStartRow > 1 contributes titleStartRow-1 blank rows; row 0 is
+	// occupied by the title bar or top status bar when either is shown.
+	blanks := 0
+	if titleStartRow := m.computeTitleStartRow(); titleStartRow > 1 {
+		blanks = titleStartRow - 1
+	}
 	if m.options.WhetherDisplayTitle {
-		y++
+		blanks++
 	}
-	// When status bar is at top, it occupies row 0 like the title bar does,
-	// so menu title row must account for it even though WhetherDisplayTitle is forced false.
 	if m.statusBar != nil && m.options.StatusBarPosition == StatusBarTop {
-		y++
+		blanks++
 	}
-	return y
+	return blanks
 }
 
 // isOverBackButton checks if the given screen position falls within the back
 // button area shown before the menu title when inside a submenu.
 func (m *Main) isOverBackButton(x, y int, a *App) bool {
-	if m.menuStack.Len() <= 0 {
+	if m.menuStack.Len() <= 0 || backButtonWidth() == 0 {
 		return false
 	}
 	if y != m.menuTitleY() {
@@ -1775,27 +1778,17 @@ func (m *Main) isOverBackButton(x, y int, a *App) bool {
 
 	var iconCol int
 	if m.options.CenterEverything {
-		// In centerEverything mode, the back button and title are centered together.
-		titleWidth := lipgloss.Width(m.menuTitle.String())
 		windowWidth := a.WindowWidth()
-
-		// Account for truncation
-		if titleWidth > windowWidth-4 {
-			titleWidth = windowWidth - 4
-		}
-
-		// Total content width: back icon (2 cols) + separator (1 col) + title
-		contentWidth := backButtonWidth + 1 + titleWidth
-
-		// Content starts at the centered position
-		contentStartCol := (windowWidth - contentWidth) / 2
-		iconCol = contentStartCol
+		maxTitleWidth := max(min(windowWidth-4, windowWidth-backButtonWidth()), 0)
+		titleWidth := lipgloss.Width(ansi.Truncate(m.menuTitle.String(), maxTitleWidth, ""))
+		contentWidth := min(backButtonWidth()+titleWidth, windowWidth)
+		iconCol = max((windowWidth-contentWidth)/2, 0)
 	} else {
 		// Default left-aligned mode
-		iconCol = m.menuStartColumn - backButtonWidth
+		iconCol = max(0, m.menuStartColumn-backButtonWidth())
 	}
 
-	return iconCol >= 0 && x >= iconCol && x < iconCol+backButtonWidth
+	return iconCol >= 0 && x >= iconCol && x < min(iconCol+backButtonWidth(), a.WindowWidth())
 }
 
 // mouseInMenuArea checks if the given Y coordinate falls within the menu list bounds.
@@ -2831,13 +2824,14 @@ func (m *Main) breadcrumbSegmentAt(x, y int, a *App) (segIdx int, depthIdx int, 
 	}
 
 	ss := style.CurrentStyleSet()
-	pathLabel := ss.StatusBarNuggetLabel.Render(" » ")
+	pathLabel := ss.StatusBarNuggetLabel.Render(symbolSurround(symbol.Get(symbol.PathLabel)))
 	labelW := lipgloss.Width(pathLabel)
+	segments = fittedBreadcrumbSegments(m, breadcrumbWidth(a.WindowWidth(), labelW, len(m.statusBar.(*DefaultStatusBar).Components) > 0))
 	segStartX := labelW + 1
 
 	for i, seg := range segments {
 		if seg.IsEllipsis {
-			segStartX += seg.DisplayWidth + 3
+			segStartX += seg.DisplayWidth + lipgloss.Width(symbolSurround(symbol.Get(symbol.BreadcrumbSeparator)))
 			continue
 		}
 		if seg.IsLast {
@@ -2849,7 +2843,7 @@ func (m *Main) breadcrumbSegmentAt(x, y int, a *App) (segIdx int, depthIdx int, 
 			return i, seg.DepthIndex, true
 		}
 
-		segStartX = segEndX + 3 // " / " = 3 chars
+		segStartX = segEndX + lipgloss.Width(symbolSurround(symbol.Get(symbol.BreadcrumbSeparator)))
 	}
 
 	return -1, 0, false

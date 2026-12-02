@@ -1,4 +1,77 @@
 
+5.2.1
+=============
+2026-11-29
+
+* fix(player): clean up Windows mpv daemon on exit and stale IPC pipes (#715) (40f36ae3)
+* chore: update scoop config & changelog [skip ci] (a7b50dfa)
+
+5.2.0
+=============
+2026-11-29
+
+* fix(release): restore brews formula publishing (90904ab4)
+* fix(release): drop deprecated brews formula publishing (10df8f1d)
+* fix(release): migrate Homebrew cask hooks off deprecated postflight (822f2a82)
+* perf(playlist): avoid copying playlist for gapless peek (5e739edf)
+* feat(ui): sync terminal title with current song (#712) (69f22b3d)
+* fix: stop desktop lyrics clipping CJK under Latin-only fonts (#706) (58db00bc)
+* feat: 启动时同步上次歌曲到远程控制，并修复首次播放无效 (#710) (4ab2fd1d)
+* chore(ci): tell triage agent english pr titles (b0beed6d)
+* fix(ci): grant missing workflow permissions (f29a8413)
+* docs(agents): require english pr titles (460ebe3d)
+* fix: MPD 本地文件路径处理与崩溃问题已修复 (#708) (e7c028d7)
+* fix: 首曲前 Resume 致 nil timer 解引用，已加 nil 保护 (#705) (c333cdef)
+* fix: 修复 Windows 主题加载路径 bug 并加测试 (#704) (f0d6f592)
+* docs(agents): keep architecture, add git rules (201d43ce)
+* fix(ui): bump foxful-cli to v1.1.8 for menu-row background gap (d94d748b)
+* fix(ui): bump foxful-cli to v1.1.7 for centered backgrounds (37238e1d)
+* fix: mpv 自然结束清空 timer 致上报时长为 0 被丢弃 (#702) (81dd04ed)
+* feat: 崩溃提示展示崩溃头及首个 goroutine 堆栈 (#701) (ec5c034a)
+* fix(playlist):修正了issue#669随机列表模式会导致崩溃的问题 (#678) (3ab28456)
+* fix(cover): limit images in herdr panes (#672) (2297f2f4)
+* fix(lyric): keep loading cancellable and responsive (#665) (5b3bc277)
+* chore(ci): bump opencode action pin to v1.19.6 (7e64a7c5)
+* ci: restrict opencode comment triggers and pin the action (#688) (9cc6ea22)
+* fix(ci): use valid deepseek model id for opencode action (614ea2d8)
+* chore(vendor): sync go vendor directory (#700) (a5ec085e)
+* chore(deps): bump github.com/klauspost/compress to v1.18.7 (cecadc08)
+* feat(theme): theme-aware playbar colors (4e76755d)
+* chore: update scoop config & changelog [skip ci] (2b8d16c5)
+
+5.1.1
+=============
+2026-11-27
+
+* fix(playlist): switch to netease-music v1.7.0 and v6 detail (be6d839b)
+* fix(theme): bump foxful-cli to v1.1.6 for transparent popup surfaces (#662) (12169a71)
+* fix: github actions error (05625b3b)
+* fix(ui): opt in tmux kitty covers with rate limits (#660) (dbd9dc0e)
+* fix: AlignTranslationFragmentsToYRC ytlrc缺行 (#658) (c9fc48d3)
+* feat(ui): display kitty cover images inside tmux (#653) (d4cf43dc)
+* fix(ci): potential fix for code scanning alert no. 7: Workflow does not contain permissions (#656) (2e06a3be)
+* fix(ci): potential fix for code scanning alert no. 9: Workflow does not contain permissions (#655) (4532d82d)
+* fix(ci): potential fix for code scanning alert no. 10: Workflow does not contain permissions (#654) (60baf920)
+* fix: braille 网格缓存 resize panic (#651) (2a91eb65)
+* chore(ci): update cache action version to v5 (a0502d72)
+* fix: github actions (c907d0cd)
+* chore(docs): delete docs/mouse_support.md (fb768e4b)
+* fix：解码前按内容魔数嗅探修正类型，修复FLAC误判为MP3 (#648) (81300e35)
+* chore: update ask-anhoder skills (96ad4097)
+* chore: update skills (f3576756)
+* feat: add ask-anhoder router skill and workflow guide (cc02b82b)
+* feat: add workflow skills (d0183619)
+* chore: configure agent PR pipeline (51793963)
+* chore: remove useless files (fafc1112)
+* fix: unit test error (d1fd05d0)
+* chore: upgrade github action (70717078)
+* fix: 修复歌手右键崩溃：补全漏写的 baseMenu: base，并加固 getTargetSong 空指针防御。 (#644) (7eac833f)
+* feat(player): add optional gapless playback (#639) (ab807000)
+* chore: update README.md with new GitHub badges (8b846fcb)
+* fix: 修复 GTK3 下 WebView 登录窗口二次释放崩溃 (#641) (d8d61cf9)
+* 修复了 WebKitGTK 6.0 符号误用导致 Fedora 44 的回退 WARN。 (#627) (9ee43950)
+* chore: update scoop config & changelog [skip ci] (2c288e8b)
+
 5.1.0
 =============
 2026-08-10

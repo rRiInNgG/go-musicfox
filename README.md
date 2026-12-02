@@ -22,6 +22,31 @@ go-musicfox 是用 Go 写的又一款网易云音乐命令行客户端，支持�
 
 ## 安装
 
+### Nightly 构建
+
+每天北京时间 02:23（UTC 前一天 18:23）构建默认分支，覆盖与正式版相同的平台。前往 [Nightly Actions](https://github.com/go-musicfox/go-musicfox/actions/workflows/nightly.yaml)，选择最近一次成功运行，在 **Artifacts** 中下载带日期与提交标识的 `musicfox-<基础版本>-nightly.*`；基础版本取版本号最高的稳定 tag（如 `v5.2.1`），排除 nightly、RC 等预发布 tag。产物保留 14 天，下载需要登录 GitHub。也可通过 **Run workflow** 手动触发。
+
+版本格式为 `v<基础版本>-nightly.<UTC日期YYYYMMDD>.<短提交号>`，例如 `v5.2.1-nightly.20261201.91f7f34`。构建前检查完整 tag，已存在则跳过构建、发布和产物上传；同一天不同提交仍可生成新版本。
+
+Nightly 同时发布为独立的预发布 [Release](https://github.com/go-musicfox/go-musicfox/releases)，不替换最新稳定版，也不更新稳定版 Homebrew/Scoop 配置。Homebrew 安装方式如下，三选一：
+
+```sh
+# macOS：CLI Cask
+brew install --cask go-musicfox/go-musicfox/go-musicfox-nightly
+
+# macOS：MacApp Cask（沿用稳定版 macapp 的启动方式）
+brew install --cask go-musicfox/go-musicfox/go-musicfox-macapp-nightly
+
+# Linux 或偏好 Formula 的 macOS 用户
+brew install --formula go-musicfox/go-musicfox/go-musicfox-nightly
+```
+
+升级时先执行 `brew update`，再将对应安装命令中的 `install` 替换为 `upgrade`，保留 `--cask` 或 `--formula`。
+
+应用内「检查更新」只检查最新稳定版，不检查新 nightly。对于 `v5.2.1-nightly.*`，不会提示安装同基础版本的 `v5.2.1`，发布 `v5.2.2` 等更高稳定版时才提示更新。
+
+Nightly 可能不稳定。若已安装稳定版 Formula，先运行 `brew unlink go-musicfox`；若已安装其他 CLI/MacApp Cask，先卸载对应 Cask。各变体均提供 `musicfox` 命令，不能同时链接。
+
 <details>
 <summary>
 
@@ -423,7 +448,73 @@ DLNA 引擎允许你将音乐投送到兼容 DLNA 的设备（如智能电视、
      - Linux: `~/.config/go-musicfox/themes/mytheme.toml`
      - Windows: `%AppData%\go-musicfox\themes\mytheme.toml`）
    - 主题文件必须包含 `name` 字段和 `[dark]` 或 `[light]` 配置表
+   - 播放栏、状态栏标识与进度条可在 `[dark.app]` / `[light.app]` 中自定义：
+     `playbarSong`、`playbarTime`、`playbarHover`、`statusBarLogo`、`playbarProgressStart`、`playbarProgressEnd`；
+     未设置时继承主题调色板（`primary`、`accent`、`info`、`success`、`warning`、`error`、`muted`），
+     不再回落到固定的 ANSI 颜色；所有内置主题均已显式配置这些颜色，可直接参考
+   - `default.toml` 是完整注释模板，列出全部主题配置项、默认值与回退规则
    - 详细配置参见 [内置主题示例](./utils/filex/embed/themes/)
+
+#### 符号集（Symbol Preset）
+
+在配置文件中选择符号集，重启生效；符号集与配色主题相互独立：
+
+```toml
+[theme]
+symbolPreset = "nerd-font"
+```
+
+| 配置值 | 字体要求 | 展示方式 |
+| --- | --- | --- |
+| `unicode` | 支持常用 Unicode 的等宽字体 | 单色文本符号，操作图标统一单列，不混用彩色 emoji |
+| `nerd-font`（默认） | Nerd Font v3 等宽字体 | 原有 Material Design 图标与 Powerline 圆角分隔符 |
+| `ascii` | 普通等宽字体 | 使用 `*`、`+`、`-`、`v` 等基础符号，操作图标统一单列，不使用英文缩写 |
+
+符号集控制 musicfox 与 foxful-cli 自身的菜单操作、播放状态、收藏、返回、状态栏、
+通知、弹窗、表单、评论层级、启动动画、进度条、频谱和登录二维码。
+Glamour 的 Markdown 装饰，以及 bubbles、huh、Lipgloss table 内部生成的字符保持依赖默认值，
+不接入主题符号覆写；因此这些依赖内容在 ASCII 模式下仍可能含 Unicode。
+ASCII 模式使用字符密度表现频谱，以双列模块绘制二维码；二维码较大时可按页面提示在外部查看。
+歌名、歌词、评论和用户输入不作字符替换，选择 ASCII 不会把中文内容转成拼音或英文。
+
+主题文件支持 `[symbols]` 公共覆写，以及 `[symbols.nerd-font]`、`[symbols.unicode]`、
+`[symbols.ascii]` 的预设专用覆写；优先级为「内置预设 → 公共覆写 → 当前预设覆写」。
+普通图标可填写多个字符；省略键表示继承，`""` 表示隐藏，`" "` 表示保留一格空白。
+
+```toml
+# Place these tables in the selected theme file, not config.toml.
+[symbols]
+menuSelection = "=>"
+back = "<< 返回"
+playbackIdle = "[paused]"
+
+[symbols.nerd-font]
+favorite = "󰋑"
+unfavorite = "󰋕"
+
+[symbols.unicode]
+favorite = "[喜欢]"
+unfavorite = ""
+
+[symbols.ascii]
+back = "<<"
+favorite = "**"
+playbackIdle = "[paused]"
+```
+
+符号配置与配色共用同一主题，运行时切换主题会同步更新符号和布局；
+明暗变体共用这份符号配置，预设选择仍由 `config.toml` 的 `theme.symbolPreset` 控制。
+动作菜单、返回按钮、播放栏、评论等按显示宽度布局，不按字节数或字符个数估算。
+
+绘图单元、边框和密码掩码等必须满足单列网格约束；动画字符序列不能为空，
+每个字符必须占一列。盲文基值和二维码模块有编码及尺寸约束。
+未知键、控制字符、换行、ANSI 转义或非法尺寸会作为主题配置错误报告。
+ASCII 主题覆写必须只含可打印 ASCII；非 ASCII 的公共覆写应移入对应预设表。
+
+既有进度条、频谱和明暗主题分隔符的显式字符配置仍具有更高优先级；
+进度条与频谱字符留空时继承主题符号，主题分隔符省略时继承、显式 `""` 时隐藏。
+旧式绘图字符配置在 ASCII 模式下继续过滤非 ASCII 字符。
+完整符号清单、类型限制与示例见 [主题符号配置](docs/symbols.md)。
 
 </details>
 <details>
@@ -486,6 +577,25 @@ cornerRadius = 16.0
 <details>
 <summary>
 
+### Linux 桌面集成
+</summary>
+
+虽然 go-musicfox 是一款命令行音乐客户端，不依赖桌面环境也能正常运行，但提供 `.desktop` 文件仍然有其意义。现代
+命令行工具（如 Helix、Neovim）在打包时也会提供桌面入口，方便用户通过应用启动器搜索和启动程序，并与桌面环境集成。
+
+#### 安装
+
+执行下列命令即可安装。
+
+```bash
+mkdir -p ~/.local/share/applications &&
+curl -fsSL https://raw.githubusercontent.com/go-musicfox/go-musicfox/master/deploy/musicfox.desktop -o ~/.local/share/applications/musicfox.desktop
+```
+
+</details>
+<details>
+<summary>
+
 ### 启动动画
 </summary>
 
@@ -509,6 +619,23 @@ style = "matrix"  # 选择启动动画
 <details>
 <summary>
 
+### 终端窗口标题
+</summary>
+
+通过 OSC 2 将当前歌曲同步到终端窗口标题，格式为「歌名 - 歌手」。启动页以跑马灯滚动显示 `idle`，退出时清空标题。
+
+```toml
+[main.windowTitle]
+enable = true
+idle = "musicfox"
+```
+
+需终端支持窗口标题；tmux 下还需开启 `set-titles on` 才会传递到外层终端。
+
+</details>
+<details>
+<summary>
+
 ### 右键菜单
 </summary>
 
@@ -519,6 +646,26 @@ style = "matrix"  # 选择启动动画
 - **面包屑右键** - 菜单导航操作
 
 可在配置中设置 `enableMouseEvent = true` 以启用完整鼠标支持。
+
+</details>
+<details>
+<summary>
+
+### 列表随机播放
+</summary>
+
+按 `p` 切换至「列表随机」（自定义快捷键以个人配置为准）。该模式按随机序列播放整个队列，不在首尾循环；切入模式时，当前歌曲位于新随机序列的首位。这里的「首位」「末位」指随机播放顺序，不是歌单显示的行号。
+
+| 操作场景 | 行为 |
+| --- | --- |
+| 随机序列首位反复按上一首（默认 `[`） | 不切歌、不改变当前位置；随后按下一首（默认 `]`）正常进入第二首 |
+| 随机序列末位反复按下一首 | 不切歌、不改变当前位置；随后按上一首进入倒数第二首 |
+| 最后一首自然播放结束 | 停止播放；随后按上一首进入倒数第二首，而不是重播刚结束的末曲 |
+| 队列只有一首歌 | 没有上一首或下一首；自然结束后按这两个键仍保持停止，不重播 |
+
+以上针对队列未改变的情况。边界切歌失败不会主动停止仍在播放的歌曲；单曲队列也不等于「单曲循环」模式。
+
+**边界修复说明：** 旧实现会在切歌失败后继续移动内部游标，导致反向切歌时意外重播当前歌曲，或因数组越界退出。修复后，失败请求保持当前位置。默认快捷键及配置格式未改变，无需修改配置或清理播放快照。
 
 </details>
 <details>

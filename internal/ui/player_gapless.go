@@ -25,23 +25,35 @@ func (p *Player) maybePreloadGapless(position time.Duration) {
 	if preloadSeconds <= 0 {
 		preloadSeconds = 15
 	}
-	if !ok || p.CurMusic().Duration-position > time.Duration(preloadSeconds)*time.Second {
+	cur := p.CurMusic()
+	if !ok || cur.Duration-position > time.Duration(preloadSeconds)*time.Second {
 		return
 	}
+
+	// Bail out before inspecting the playlist: while a preload is in flight or
+	// was already attempted for this song there is nothing to do. The time tick
+	// fires every frame, so this check is on the hot path.
+	p.gaplessMu.Lock()
+	if p.gaplessLoading || p.gaplessTriedFor == cur.Id {
+		p.gaplessMu.Unlock()
+		return
+	}
+	p.gaplessMu.Unlock()
+
 	next, ok := p.peekGaplessSong()
 	if !ok {
 		return
 	}
 	p.gaplessMu.Lock()
-	if p.gaplessLoading || p.gaplessPending == next.Id || p.gaplessTriedFor == p.CurMusic().Id {
+	if p.gaplessLoading || p.gaplessPending == next.Id || p.gaplessTriedFor == cur.Id {
 		p.gaplessMu.Unlock()
 		return
 	}
 	p.gaplessLoading = true
-	fromID := p.CurMusic().Id
-	p.gaplessTriedFor = fromID
+	p.gaplessTriedFor = cur.Id
 	p.gaplessMu.Unlock()
 
+	fromID := cur.Id
 	errorx.Go(func() {
 		url, musicType, err := p.getPlayInfo(next)
 		p.gaplessMu.Lock()
@@ -56,23 +68,11 @@ func (p *Player) maybePreloadGapless(position time.Duration) {
 }
 
 func (p *Player) peekGaplessSong() (structs.Song, bool) {
-	songs, index := p.Playlist(), p.CurSongIndex()
-	if len(songs) == 0 || index < 0 || index >= len(songs) {
+	song, err := p.playlistManager.PeekNextSong()
+	if err != nil {
 		return structs.Song{}, false
 	}
-	switch p.Mode() {
-	case types.PmOrdered:
-		if index+1 >= len(songs) {
-			return structs.Song{}, false
-		}
-		return songs[index+1], true
-	case types.PmListLoop:
-		return songs[(index+1)%len(songs)], true
-	case types.PmSingleLoop:
-		return songs[index], true
-	default:
-		return structs.Song{}, false
-	}
+	return song, true
 }
 
 func (p *Player) commitGaplessTransition(transition player.GaplessTransition) {
@@ -103,17 +103,18 @@ func (p *Player) commitGaplessTransition(transition player.GaplessTransition) {
 	}
 	p.reporter.ReportEnd(transition.PlayedTime)
 	p.reporter.ReportStart(song)
-	errorx.Go(func() { p.lyricService.SetSong(context.Background(), song) }, true)
+	p.lyricService.LoadSong(context.Background(), song)
 	p.LocatePlayingSong()
 	p.stateHandler.SetPlayingInfo(p.PlayingInfo())
 	p.updateDesktopLyrics()
 	p.netease.Rerender(false)
 	go notify.Notify(notify.NotifyContent{
-		Title:   "正在播放: " + song.Name,
-		Text:    fmt.Sprintf("%s - %s", song.ArtistName(), song.Album.Name),
-		Icon:    app.AddResizeParamForPicUrl(song.PicUrl, 60),
-		Url:     netease.WebUrlOfSong(song.Id),
-		GroupId: types.GroupID,
+		Title:     "正在播放: " + song.Name,
+		Text:      fmt.Sprintf("%s - %s", song.ArtistName(), song.Album.Name),
+		Icon:      app.AddResizeParamForPicUrl(song.PicUrl, 60),
+		Url:       netease.WebUrlOfSong(song.Id),
+		GroupId:   types.GroupID,
+		SkipInApp: suppressNowPlayingToast(p.netease.WindowHeight()),
 	})
 }
 
