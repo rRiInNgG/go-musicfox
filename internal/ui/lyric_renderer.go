@@ -281,7 +281,7 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 		windowHeight:         r.netease.EffectiveWindowHeight(),
 		menuBottomRow:        main.MenuBottomRow(),
 		specLines:            specLines,
-		isCentered:           main.CenterEverything(),
+		isCentered:           mainContentCentered(),
 		styleGen:             style.StyleGeneration(),
 	}
 	if key == r.cachedKey {
@@ -296,7 +296,7 @@ func (r *LyricRenderer) View(a *model.App, main *model.Main) (view string, lines
 		lyricBuilder.WriteString(strings.Repeat("\n", topPadding))
 	}
 
-	if main.CenterEverything() {
+	if mainContentCentered() {
 		r.buildLyricsCentered(main, &lyricBuilder)
 	} else {
 		r.buildLyricsTraditional(main, &lyricBuilder)

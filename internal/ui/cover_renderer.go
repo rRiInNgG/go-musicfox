@@ -343,11 +343,12 @@ func (r *CoverRenderer) View(a *model.App, main *model.Main) (view string, lines
 		return "", 0
 	}
 
-	// Calculate start column. In centerEverything mode, center the cover and the
-	// lyric block together as a single group so they stay visually grouped and
-	// centered in the window; otherwise align with the menu arrow.
+	// Center the cover together with the lyric block so they stay visually
+	// grouped and centered in the window. The main-menu content block is always
+	// centered; the menu-arrow alignment below is a fallback if that policy
+	// ever changes.
 	coverStartCol := max(main.MenuStartColumn(), 1)
-	if main.CenterEverything() {
+	if mainContentCentered() {
 		if c, _, _ := centeredCoverLyricLayout(r.netease.WindowWidth(), r.cols); c > 0 {
 			coverStartCol = c
 		}

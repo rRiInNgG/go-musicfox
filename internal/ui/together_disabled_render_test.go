@@ -37,7 +37,7 @@ func TestMultiroomDisabledPlaybackRendering(t *testing.T) {
 				if !strings.Contains(plain, "[房间同步·只读]") || !strings.Contains(plain, "50%") || !strings.Contains(plain, "Room song") || !strings.Contains(plain, "Artist") {
 					t.Fatalf("disabled playbar is unclear: %q", plain)
 				}
-				regions := playbarRegions(state, app.MustMain().MenuStartColumn(), app.WindowWidth(), app.MustMain().CenterEverything(), true)
+				regions := playbarRegions(state, app.MustMain().MenuStartColumn(), app.WindowWidth(), mainContentCentered(), true)
 				screen := formStyledScreen(view)
 				muted := style.CurrentStyleSet().Muted.GetForeground()
 				for _, i := range []int{0, 1} {
@@ -93,7 +93,7 @@ func TestMultiroomDisabledPlaybackRendering(t *testing.T) {
 func TestMultiroomLabelFitsWidthsAndCenters(t *testing.T) {
 	app, n, _ := newMultiroomControlTestApp(t)
 	state := songInfoTestState{song: structs.Song{Id: 1, Name: "Room song", Artists: []structs.Artist{{Name: "Artist"}}}}
-	for _, centered := range []bool{false, true} {
+	for _, centered := range []bool{true} {
 		app.Options().CenterEverything = centered
 		for _, width := range []int{1, 8, 19, 40, 80} {
 			app.Update(tea.WindowSizeMsg{Width: width, Height: 24})

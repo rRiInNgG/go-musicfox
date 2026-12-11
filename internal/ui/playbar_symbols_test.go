@@ -28,7 +28,7 @@ func TestSymbolPresetPlaybarWidthsAndHitRegions(t *testing.T) {
 	t.Cleanup(func() { symbol.SetPreset(previous); style.SetStyleSet(style.DefaultStyleSet()) })
 	for _, preset := range []symbol.Preset{symbol.Unicode, symbol.NerdFont, symbol.ASCII} {
 		for _, width := range []int{1, 3, 8, 19, 40, 80} {
-			for _, centered := range []bool{false, true} {
+			for _, centered := range []bool{true} {
 				t.Run(fmt.Sprintf("%s/width%d/centered%t", preset, width, centered), func(t *testing.T) {
 					symbol.SetPreset(preset)
 					app, n := newFormPageTestApp(t, func(opts *model.Options) { opts.CenterEverything = centered })

@@ -128,7 +128,7 @@ func TestMultiroomBlocksMousePlaybackAndHover(t *testing.T) {
 	app, n, engine := newMultiroomControlTestApp(t)
 	h := &EventHandler{netease: n}
 	main := app.MustMain()
-	regions := playbarRegions(n.player, main.MenuStartColumn(), app.WindowWidth(), main.CenterEverything(), true)
+	regions := playbarRegions(n.player, main.MenuStartColumn(), app.WindowWidth(), mainContentCentered(), true)
 	for _, region := range regions {
 		if region.element != PlaybarElementMode && region.element != PlaybarElementState {
 			continue

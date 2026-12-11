@@ -525,7 +525,7 @@ func (h *EventHandler) handlePlayerBarClick(msg tea.MouseMsg, a *model.App, main
 // handlePlayModeClick 播放模式点击
 func (h *EventHandler) handlePlayModeClick(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
 	player := h.netease.player
-	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything(), h.netease.localPlaybackLocked())
+	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), mainContentCentered(), h.netease.localPlaybackLocked())
 	if playbarElementAt(regions, msg.Mouse().X) == PlaybarElementMode {
 		if h.netease.blockLocalPlayback() {
 			return true, main, nil
@@ -548,7 +548,7 @@ func (h *EventHandler) handlePlayerBarElementsClick(msg tea.MouseMsg, a *model.A
 	}
 
 	liked := likelist.IsLikeSong(curSong.Id)
-	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything(), h.netease.localPlaybackLocked())
+	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), mainContentCentered(), h.netease.localPlaybackLocked())
 	switch playbarElementAt(regions, mouse.X) {
 	case PlaybarElementState:
 		h.playOrToggleHandle()
@@ -583,7 +583,7 @@ func (h *EventHandler) handlePlaybarMotion(msg tea.MouseMsg, a *model.App, main 
 		newHover = PlaybarElementProgressBar
 		needsPointer = !h.netease.localPlaybackLocked() && (h.netease.progressRenderer == nil || h.netease.progressRenderer.validGeometry(a, main))
 	} else if mouse.Y == playModeRow {
-		regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything(), h.netease.localPlaybackLocked())
+		regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), mainContentCentered(), h.netease.localPlaybackLocked())
 		newHover = playbarElementAt(regions, mouse.X)
 		needsPointer = newHover != PlaybarElementNone
 	}

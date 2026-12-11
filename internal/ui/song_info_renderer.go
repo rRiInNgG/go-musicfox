@@ -69,7 +69,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		volume         = r.state.Volume()
 		mode           = r.state.Mode()
 		width          = r.netease.WindowWidth()
-		centered       = main.CenterEverything()
+		centered       = mainContentCentered()
 		hoveredElement = r.netease.playbarHoveredElement
 		locked         = r.netease.localPlaybackLocked()
 	)
@@ -135,7 +135,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 	}
 
 	if main.MenuStartColumn()-MenuArrowWidth > 0 || locked {
-		if !main.CenterEverything() {
+		if !mainContentCentered() {
 			// Indentation remains independent of the room-control label.
 			addSegment(strings.Repeat(" ", max(0, main.MenuStartColumn()-MenuArrowWidth)), artistColor, false, false)
 		}
@@ -212,7 +212,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		addSegment(artistString, c, artistHovered, false)
 	}
 
-	if main.CenterEverything() {
+	if mainContentCentered() {
 		totalWidth := 0
 		widthLimit := max(0, r.netease.WindowWidth()-SongInfoHorizontalPadding)
 		for index, segment := range segments {
