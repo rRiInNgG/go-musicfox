@@ -28,6 +28,7 @@ type SongInfoRenderer struct {
 	cachedView      string
 	cachedLines     int
 	cachedSongId    int64
+	cachedCanLike   bool
 	cachedState     types.State
 	cachedVolume    int
 	cachedMode      types.Mode
@@ -37,6 +38,7 @@ type SongInfoRenderer struct {
 	cachedHover     PlaybarElement
 	cachedStyleGen  uint64
 	cachedSymbolGen uint64
+	cachedLocked    bool
 }
 
 // NewSongInfoRenderer creates a new song info renderer component.
@@ -69,20 +71,24 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		width          = r.netease.WindowWidth()
 		centered       = main.CenterEverything()
 		hoveredElement = r.netease.playbarHoveredElement
+		locked         = r.netease.localPlaybackLocked()
 	)
+	if locked && (hoveredElement == PlaybarElementMode || hoveredElement == PlaybarElementState) {
+		hoveredElement = PlaybarElementNone
+	}
 
 	var isLike bool
-	if song.Id > 0 {
+	if song.CanLike() {
 		isLike = likelist.IsLikeSong(song.Id)
 	}
 
 	// Output caching: skip full rebuild when nothing changed. styleGen guards
 	// against replaying stale-colored output after a theme switch.
 	styleGen := style.StyleGeneration()
-	if song.Id == r.cachedSongId && state == r.cachedState && volume == r.cachedVolume &&
+	if song.Id == r.cachedSongId && song.CanLike() == r.cachedCanLike && state == r.cachedState && volume == r.cachedVolume &&
 		mode == r.cachedMode && isLike == r.cachedLike && width == r.cachedWidth &&
 		centered == r.cachedCentered && hoveredElement == r.cachedHover &&
-		styleGen == r.cachedStyleGen && r.cachedSymbolGen == symbol.Generation() {
+		styleGen == r.cachedStyleGen && r.cachedSymbolGen == symbol.Generation() && locked == r.cachedLocked {
 		return r.cachedView, r.cachedLines
 	}
 
@@ -101,6 +107,10 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		songColor         = configs.SafeGetForegroundColor(appColors.PlaybarSong, util.GetPrimaryColor())
 		hoverColor        = configs.SafeGetForegroundColor(appColors.PlaybarHover, util.GetPrimaryColor())
 	)
+	if locked {
+		disabledColor := style.CurrentStyleSet().Muted.GetForeground()
+		modeColor, playingColor, pausedColor = disabledColor, disabledColor, disabledColor
+	}
 
 	// Helper for adding a new segment
 	addSegment := func(text string, color color.Color, underline, bold bool) {
@@ -124,12 +134,10 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		return s.Render(segment.text)
 	}
 
-	if main.MenuStartColumn()-MenuArrowWidth > 0 {
+	if main.MenuStartColumn()-MenuArrowWidth > 0 || locked {
 		if !main.CenterEverything() {
-			// Store plain spaces (not pre-rendered); renderSegment paints them with
-			// segmentBg. Pre-rendering here would make runewidth.StringWidth count the
-			// ANSI escape bytes, inflating totalWidth and shrinking the trailing fill.
-			addSegment(strings.Repeat(" ", main.MenuStartColumn()-MenuArrowWidth), artistColor, false, false)
+			// Indentation remains independent of the room-control label.
+			addSegment(strings.Repeat(" ", max(0, main.MenuStartColumn()-MenuArrowWidth)), artistColor, false, false)
 		}
 		{
 			c := modeColor
@@ -137,7 +145,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 			if modeBold {
 				c = hoverColor
 			}
-			addSegment(playbarModeText(mode), c, false, modeBold)
+			addSegment(playbarModeText(mode, locked), c, false, modeBold)
 		}
 		addSegment(fmt.Sprintf("%d%% ", r.state.Volume()), volumeColor, false, false)
 	}
@@ -157,7 +165,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		addSegment(playbarStateText(state), c, false, stateBold)
 	}
 
-	if song.Id > 0 {
+	if song.CanLike() {
 		var icolor color.Color
 		if isLike {
 			icolor = heartLikedColor
@@ -165,7 +173,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 			icolor = heartUnlikedColor
 		}
 		heartBold := hoveredElement == PlaybarElementHeart
-		if heartBold && !isLike {
+		if heartBold {
 			icolor = hoverColor
 		}
 		addSegment(playbarFavoriteText(), icolor, false, heartBold)
@@ -185,18 +193,23 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 		// 优先保留歌曲名，歌手名用剩余空间
 		songMaxWidth := max(0, availableWidth-prefixUsedWidth-1) // -1 for space between
 		songName = runewidth.Truncate(songName, songMaxWidth, "")
-		addSegment(songName, songColor, false, false)
+		songHovered := hoveredElement == PlaybarElementSongName
+		c := songColor
+		if songHovered {
+			c = hoverColor
+		}
+		addSegment(songName, c, songHovered, false)
 		addText(" ")
 
 		// 剩余空间全部给歌手名
 		artistMaxWidth := max(0, availableWidth-prefixUsedWidth-runewidth.StringWidth(songName)-1)
 		artistString = runewidth.Truncate(artistString, artistMaxWidth, "")
-		c := artistColor
+		c = artistColor
 		artistHovered := hoveredElement == PlaybarElementArtist
 		if artistHovered {
 			c = hoverColor
 		}
-		addSegment(artistString, c, false, false)
+		addSegment(artistString, c, artistHovered, false)
 	}
 
 	if main.CenterEverything() {
@@ -242,6 +255,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 	r.cachedView = builder.String() + "\n"
 	r.cachedLines = lines
 	r.cachedSongId = song.Id
+	r.cachedCanLike = song.CanLike()
 	r.cachedState = state
 	r.cachedVolume = volume
 	r.cachedMode = mode
@@ -251,6 +265,7 @@ func (r *SongInfoRenderer) View(a *model.App, main *model.Main) (view string, li
 	r.cachedHover = hoveredElement
 	r.cachedStyleGen = styleGen
 	r.cachedSymbolGen = symbol.Generation()
+	r.cachedLocked = locked
 
 	return r.cachedView, r.cachedLines
 }

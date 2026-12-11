@@ -13,6 +13,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/keybindings"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
+	"github.com/go-musicfox/go-musicfox/internal/ui/chapterbar"
 	"github.com/go-musicfox/go-musicfox/utils/likelist"
 	"github.com/go-musicfox/go-musicfox/utils/mathx"
 )
@@ -56,10 +57,34 @@ func (h *EventHandler) handle(op keybindings.OperateType) (bool, model.Page, tea
 		menu   = main.CurMenu()
 	)
 
+	if h.netease.localPlaybackLocked() {
+		switch op {
+		case keybindings.OpPlayOrToggle, keybindings.OpToggle,
+			keybindings.OpSeekForward5s, keybindings.OpSeekForward10s,
+			keybindings.OpSeekBackward1s, keybindings.OpSeekBackward5s,
+			keybindings.OpPrevious, keybindings.OpNext,
+			keybindings.OpSwitchPlayMode, keybindings.OpIntelligence,
+			keybindings.OpDeleteSongFromPlaylist,
+			keybindings.OpAppendSongsToNext, keybindings.OpAppendSongsToEnd:
+			h.netease.blockLocalPlayback()
+			return true, nil, nil
+		}
+	}
+
 	switch op {
 	case keybindings.OpEnter:
 		return h.enterKeyHandle()
+	case keybindings.OpOpenPlaybackPage:
+		if !configs.AppConfig.Main.PlaybackPage.Enable || app.CurPage() != main || app.HasPopup() || main.IgnoreQuitKeyMsg(tea.KeyPressMsg{}) ||
+			(player.State() != types.Playing && player.State() != types.Paused) {
+			return true, nil, nil
+		}
+		return true, nil, func() tea.Msg { return enterPlaybackPageMsg{tick: main.Msg(), manual: true} }
 	case keybindings.OpCurPlaylist:
+		if h.netease.localPlaybackLocked() {
+			main.EnterMenu(NewTogetherQueueMenu(newBaseMenu(h.netease)), &model.MenuItem{Title: model.T(MsgTogetherQueue)})
+			return true, main, app.RerenderCmd(true)
+		}
 		if _, ok := menu.(*CurPlaylist); !ok {
 			var subTitle string
 			if !player.playlistUpdateAt.IsZero() {
@@ -315,7 +340,7 @@ func (h *EventHandler) enterKeyHandle() (stopPropagation bool, newPage model.Pag
 			}
 			showConfirmPopup(h.netease.App, "从歌单移除", content, func() {
 				addSongToUserPlaylist(h.netease, false)
-				h.netease.App.Rerender(false)
+				h.netease.Rerender(false)
 			})
 			return true, h.netease.MustMain(), nil
 		}
@@ -331,6 +356,9 @@ func (h *EventHandler) playOrToggleHandle() {
 }
 
 func playOrToggle(netease *Netease, selectedIndex int) {
+	if netease.blockLocalPlayback() {
+		return
+	}
 	var (
 		songs         []structs.Song
 		main          = netease.MustMain()
@@ -369,6 +397,13 @@ func playOrToggle(netease *Netease, selectedIndex int) {
 		return
 	}
 
+	if me, ok := menu.(SongsMenu); ok {
+		if !prepareSongsForPlayback(me, main) {
+			return
+		}
+		songs = me.Songs()
+	}
+
 	newPlaylist := make([]structs.Song, len(songs))
 	copy(newPlaylist, songs)
 	_ = player.playlistManager.Initialize(selectedIndex, newPlaylist)
@@ -399,6 +434,11 @@ func (h *EventHandler) MouseMsgHandle(msg tea.MouseMsg, a *model.App) (stopPropa
 		main   = a.MustMain()
 	)
 
+	if _, ok := msg.(tea.MouseClickMsg); ok && pageHasTopBreadcrumb(main) {
+		if cmd, handled := main.HandleStatusBarClick(msg.Mouse(), a); handled {
+			return true, main, cmd
+		}
+	}
 	// 登录页需要自己处理鼠标点击（输入框/按钮），这里不要吞掉事件
 	if _, ok := a.CurPage().(*LoginPage); ok {
 		return false, nil, nil
@@ -485,8 +525,11 @@ func (h *EventHandler) handlePlayerBarClick(msg tea.MouseMsg, a *model.App, main
 // handlePlayModeClick 播放模式点击
 func (h *EventHandler) handlePlayModeClick(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
 	player := h.netease.player
-	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything())
+	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything(), h.netease.localPlaybackLocked())
 	if playbarElementAt(regions, msg.Mouse().X) == PlaybarElementMode {
+		if h.netease.blockLocalPlayback() {
+			return true, main, nil
+		}
 		player.SwitchMode()
 		return true, main, a.Tick(time.Nanosecond)
 	}
@@ -505,7 +548,7 @@ func (h *EventHandler) handlePlayerBarElementsClick(msg tea.MouseMsg, a *model.A
 	}
 
 	liked := likelist.IsLikeSong(curSong.Id)
-	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything())
+	regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything(), h.netease.localPlaybackLocked())
 	switch playbarElementAt(regions, mouse.X) {
 	case PlaybarElementState:
 		h.playOrToggleHandle()
@@ -532,51 +575,77 @@ func (h *EventHandler) handlePlaybarMotion(msg tea.MouseMsg, a *model.App, main 
 
 	newHover := PlaybarElementNone
 	needsPointer := false
+	previewChanged := h.netease.progressRenderer.updateHover(mouse.X, mouse.Y, a, main)
+	hoverCmd := h.netease.progressRenderer.hoverExpireCmd()
 
 	progressBarWidth := a.WindowWidth() - ProgressTimeDisplayWidth
-	if mouse.Y == progressBarRow && mouse.X < progressBarWidth {
+	if a.CurPage() == main && !a.HasPopup() && mouse.Y == progressBarRow && mouse.X >= 0 && mouse.X < progressBarWidth && player.CurSong().Duration >= time.Second {
 		newHover = PlaybarElementProgressBar
-		needsPointer = true
+		needsPointer = !h.netease.localPlaybackLocked() && (h.netease.progressRenderer == nil || h.netease.progressRenderer.validGeometry(a, main))
 	} else if mouse.Y == playModeRow {
-		regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything())
+		regions := playbarRegions(player, main.MenuStartColumn(), a.WindowWidth(), main.CenterEverything(), h.netease.localPlaybackLocked())
 		newHover = playbarElementAt(regions, mouse.X)
 		needsPointer = newHover != PlaybarElementNone
 	}
+	if h.netease.localPlaybackLocked() && (newHover == PlaybarElementMode || newHover == PlaybarElementState) {
+		newHover = PlaybarElementNone
+		needsPointer = false
+	}
 
-	if newHover != h.netease.playbarHoveredElement {
+	if newHover != h.netease.playbarHoveredElement || previewChanged {
 		h.netease.playbarHoveredElement = newHover
 		pointer := "default"
 		if needsPointer {
 			pointer = "pointer"
 		}
-		return true, tea.Sequence(a.RerenderCmd(true), a.SetMousePointer(pointer))
+		cmds := []tea.Cmd{a.RerenderCmd(true), a.SetMousePointer(pointer)}
+		if hoverCmd != nil {
+			cmds = append(cmds, hoverCmd)
+		}
+		return true, tea.Sequence(cmds...)
 	}
 
 	// Hover 未变化时，若鼠标仍停留在播放栏可点击元素上，必须消费该事件，
 	// 并重新发送 SetMousePointer，否则 foxful-cli 的 mouseMotionHandle 在后续
 	// motion 事件中会因 isOverClickableElement 不识别播放栏而重置指针为 "default"。
 	if newHover != PlaybarElementNone {
-		return true, a.SetMousePointer("pointer")
+		pointer := "default"
+		if needsPointer {
+			pointer = "pointer"
+		}
+		if hoverCmd != nil {
+			return true, tea.Sequence(a.SetMousePointer(pointer), hoverCmd)
+		}
+		return true, a.SetMousePointer(pointer)
+	}
+	if hoverCmd != nil {
+		return true, hoverCmd
 	}
 
 	return false, nil
 }
 
 func (h *EventHandler) handleProgressBarSeek(msg tea.MouseMsg, a *model.App, main *model.Main) (bool, model.Page, tea.Cmd) {
-	player := h.netease.player
 	x, y := msg.Mouse().X, msg.Mouse().Y
 	progressBarWidth := a.WindowWidth() - ProgressTimeDisplayWidth
-	if y+1 == main.EffectiveWindowHeight(a) && x+1 <= progressBarWidth {
-		allDuration := int(player.CurMusic().Duration.Seconds())
-		if allDuration == 0 {
+	if msg.Mouse().Button == tea.MouseLeft && y+1 == main.EffectiveWindowHeight(a) && x >= 0 && x < progressBarWidth {
+		if a.CurPage() != main || a.HasPopup() || (h.netease.progressRenderer != nil && !h.netease.progressRenderer.validGeometry(a, main)) {
 			return true, main, nil
 		}
-		duration := float64(x) * player.CurMusic().Duration.Seconds() / float64(progressBarWidth)
-		player.Seek(time.Second * time.Duration(duration))
-		if player.State() != types.Playing {
-			player.Resume()
+		if h.netease.player == nil {
+			return true, main, nil
 		}
-		return true, main, a.Tick(time.Nanosecond)
+		song := h.netease.player.CurSong()
+		if start, ok := chapterbar.Target(x, progressBarWidth, song.Duration, h.netease.progressChapters(song)); ok {
+			if h.netease.seekChapter(start) {
+				return true, main, a.Tick(time.Nanosecond)
+			}
+			return true, main, nil
+		}
+		if h.netease.seekPlaybackProgress(x, progressBarWidth) {
+			return true, main, a.Tick(time.Nanosecond)
+		}
+		return true, main, nil
 	}
 	return false, main, nil
 }

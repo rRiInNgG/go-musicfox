@@ -37,14 +37,17 @@ func TestBuildGroupItems(t *testing.T) {
 
 func TestGenericContextMenuItemsExcludePlaybackControls(t *testing.T) {
 	items := appendContextMenuGlobalItems(nil, false)
-	if len(items) != 2 {
-		t.Fatalf("empty-playlist generic item count = %d, want refresh + switchTheme", len(items))
+	if len(items) != 3 {
+		t.Fatalf("empty-playlist generic item count = %d, want refresh + switchTheme + symbolCheck", len(items))
 	}
 	if got, want := items[0].ID, "generic:refresh"; got != want {
 		t.Fatalf("first generic item ID = %q, want %q", got, want)
 	}
 	if got, want := items[1].ID, "generic:switchTheme"; got != want {
 		t.Fatalf("second generic item ID = %q, want %q", got, want)
+	}
+	if got := items[len(items)-1]; got.ID != "generic:symbolCheck" || got.Navigate {
+		t.Fatalf("last utility should open symbol popup without page navigation: %+v", got)
 	}
 
 	withPlaylist := appendContextMenuGlobalItems(nil, true)
@@ -76,7 +79,7 @@ func TestUnicodeContextActionsUseAlignedTextSymbols(t *testing.T) {
 	symbol.SetPreset(symbol.Unicode)
 	t.Cleanup(func() { symbol.SetPreset(previous); model.SetLocale(locale) })
 	SetupI18n("zh")
-	actions := buildSongActions(nil, true)
+	actions := buildSongActions(&Netease{}, true)
 	actions = append(actions, ActionItem{title: model.MenuItem{Title: actionIconPrefix(symbol.Share) + "分享"}},
 		ActionItem{title: model.MenuItem{Title: actionIconPrefix(symbol.ExternalLink) + "在网页打开"}})
 	items := buildGroupItems("song", "当前播放", actions, false)
@@ -127,7 +130,7 @@ func TestContextSymbolRowsFitPresetWidths(t *testing.T) {
 		t.Run(string(preset), func(t *testing.T) {
 			symbol.SetPreset(preset)
 			style.SetStyleSet(style.DefaultStyleSet())
-			items := buildGroupItems("song", "当前播放", buildSongActions(nil, true), false)
+			items := buildGroupItems("song", "当前播放", buildSongActions(&Netease{}, true), false)
 			items = appendContextMenuGlobalItems(items, true)
 			for _, width := range []int{18, 40, 100} {
 				menu := &actionSymbolTestMenu{items: items}
@@ -163,7 +166,7 @@ func TestASCIIContextActionsUseBasicAlignedSymbols(t *testing.T) {
 	keys := []symbol.Key{symbol.Album, symbol.Artist, symbol.Comment, symbol.Favorite, symbol.Unfavorite,
 		symbol.Favorite, symbol.Unfavorite, symbol.Download, symbol.Lyrics, symbol.Like, symbol.Unlike,
 		symbol.Dislike, symbol.AddToPlaylist, symbol.RemoveFromPlaylist, symbol.Similar, symbol.Search}
-	actions := buildSongActions(nil, true)
+	actions := buildSongActions(&Netease{}, true)
 	if len(actions) != len(want) {
 		t.Fatalf("song action count = %d, want %d", len(actions), len(want))
 	}
@@ -195,7 +198,7 @@ func TestASCIIContextActionsUseBasicAlignedSymbols(t *testing.T) {
 	}
 	for _, preset := range []symbol.Preset{symbol.Unicode, symbol.NerdFont} {
 		symbol.SetPreset(preset)
-		if got := buildSongActions(nil, true)[0].title.Title; got != symbol.Get(symbol.Album)+" 所属专辑" {
+		if got := buildSongActions(&Netease{}, true)[0].title.Title; got != symbol.Get(symbol.Album)+" 所属专辑" {
 			t.Errorf("%s action lost its icon: %q", preset, got)
 		}
 	}

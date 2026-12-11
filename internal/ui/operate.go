@@ -15,6 +15,7 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/go-musicfox/go-musicfox/internal/composer"
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/internal/keybindings"
 	ne "github.com/go-musicfox/go-musicfox/internal/netease"
 	"github.com/go-musicfox/go-musicfox/internal/storage"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
@@ -122,9 +123,12 @@ func getSelectedPlaylist(n *Netease) (structs.Playlist, bool) {
 // isLike: true 为喜欢, false 为取消喜欢。
 // isSelected: true 操作选中的歌曲, false 操作正在播放的歌曲。
 func likeSong(n *Netease, isLike bool, isSelected bool) model.Page {
+	if song, ok := getTargetSong(n, isSelected); !ok || !song.CanLike() {
+		return nil
+	}
 	coreLogic := func(n *Netease) model.Page {
 		song, ok := getTargetSong(n, isSelected)
-		if !ok {
+		if !ok || !song.CanLike() {
 			return nil
 		}
 
@@ -180,6 +184,9 @@ func likeSong(n *Netease, isLike bool, isSelected bool) model.Page {
 
 		go func() {
 			likelist.RefreshLikeList(n.user.UserId)
+			if n.player.CurSong().Id == song.Id {
+				n.player.recordPlaybackControl(keybindings.OpLikePlayingSong)
+			}
 			n.Rerender(false)
 		}()
 
@@ -439,42 +446,72 @@ func goToArtistOfSong(n *Netease, isSelected bool) {
 // openInWeb 在浏览器中打开
 func openInWeb(n *Netease, isSelected bool, selectedIndex int) {
 	op := NewOperation(n, func(n *Netease) model.Page {
-		if !isSelected {
-			if song, ok := getTargetSong(n, false); ok {
-				_ = open.Start(netease.WebUrlOfSong(song.Id))
-			}
-			return nil
+		var item any
+		if isSelected {
+			menu := n.MustMain().CurMenu()
+			item = selectedItem(menu, menu.RealDataIndex(selectedIndex))
+		} else if song, ok := getTargetSong(n, false); ok {
+			item = song
 		}
 
-		main := n.MustMain()
-		menu := main.CurMenu()
-		selectedIndex := menu.RealDataIndex(selectedIndex)
-
-		// FIXME: 暂时这样简化，相应函数应进一步通用化命名
-		if sharer, ok := menu.(composer.Sharer); ok {
-			item := sharer.ItemToShare(selectedIndex)
-			var url string
-			switch v := item.(type) {
-			case structs.Song:
-				url = netease.WebUrlOfSong(v.Id)
-			case structs.Playlist:
-				url = netease.WebUrlOfPlaylist(v.Id)
-			case structs.Album:
-				url = netease.WebUrlOfAlbum(v.Id)
-			case structs.Artist:
-				url = netease.WebUrlOfArtist(v.Id)
-			}
-			if url != "" {
-				slog.Debug("URL has been generated and will open soon", "url", url)
-				if err := open.Start(url); err != nil {
-					slog.Error("Failed to open URL", "url", url, "err", err)
-				}
-
-			}
+		url := webURLOfItem(item)
+		if url == "" {
+			return nil
+		}
+		slog.Debug("URL has been generated and will open soon", "url", url)
+		if err := open.Start(url); err != nil {
+			slog.Error("Failed to open URL", "url", url, "err", err)
 		}
 		return nil
 	})
 	op.ShowLoading().Execute()
+}
+
+// selectedItem returns the resource selected in menu for sharing or opening in a browser.
+func selectedItem(menu model.Menu, index int) any {
+	if sharer, ok := menu.(composer.Sharer); ok {
+		return sharer.ItemToShare(index)
+	}
+	switch m := menu.(type) {
+	case SongsMenu:
+		if songs := m.Songs(); index >= 0 && index < len(songs) {
+			return songs[index]
+		}
+	case AlbumsMenu:
+		if albums := m.Albums(); index >= 0 && index < len(albums) {
+			return albums[index]
+		}
+	case ArtistsMenu:
+		if artists := m.Artists(); index >= 0 && index < len(artists) {
+			return artists[index]
+		}
+	case PlaylistsMenu:
+		if playlists := m.Playlists(); index >= 0 && index < len(playlists) {
+			return playlists[index]
+		}
+	}
+	return nil
+}
+
+// webURLOfItem maps supported menu items to their web page.
+func webURLOfItem(item any) string {
+	switch v := item.(type) {
+	case structs.Song:
+		if v.DjRadioEpisodeId > 0 {
+			return netease.WebUrlOfProgram(v.DjRadioEpisodeId)
+		}
+		return netease.WebUrlOfSong(v.Id)
+	case structs.Playlist:
+		return netease.WebUrlOfPlaylist(v.Id)
+	case structs.Album:
+		return netease.WebUrlOfAlbum(v.Id)
+	case structs.Artist:
+		return netease.WebUrlOfArtist(v.Id)
+	case structs.DjRadio:
+		return netease.WebUrlOfDjRadio(v.Id)
+	default:
+		return ""
+	}
 }
 
 // collectSelectedPlaylist 收藏或取消收藏选中歌单
@@ -639,6 +676,9 @@ func subscribeArtist(n *Netease, isSub bool, isSelected bool) model.Page {
 // appendSongsToCurPlaylist 添加歌曲到播放列表
 func appendSongsToCurPlaylist(n *Netease, addToNext bool) {
 	op := NewOperation(n, func(n *Netease) model.Page {
+		if n.blockLocalPlayback() {
+			return nil
+		}
 		main := n.MustMain()
 		menu := main.CurMenu()
 		selectedIndex := menu.RealDataIndex(main.SelectedIndex())
@@ -659,6 +699,9 @@ func appendSongsToCurPlaylist(n *Netease, addToNext bool) {
 		case subIsSongsMenu: // 选中项菜单是 SongsMenu
 			// 触发 BeforeEnterMenuHook 获取歌曲
 			if ok, _ := subSm.BeforeEnterMenuHook()(n.Main()); !ok {
+				return nil
+			}
+			if !prepareSongsForPlayback(subSm, main) {
 				return nil
 			}
 			appendSongs = subSm.Songs()
@@ -804,6 +847,9 @@ func addSongToUserPlaylist(n *Netease, isAdd bool) model.Page {
 // delSongFromPlaylist 从播放列表删除选中歌曲,仅在当前播放列表界面有效
 func delSongFromPlaylist(n *Netease) model.Page {
 	op := NewOperation(n, func(n *Netease) model.Page {
+		if n.blockLocalPlayback() {
+			return nil
+		}
 		main := n.MustMain()
 		menu, ok := main.CurMenu().(*CurPlaylist)
 		if !ok {
@@ -874,6 +920,10 @@ func clearSongCache(n *Netease) {
 func action(n *Netease, curPlaying bool) {
 	main := n.MustMain()
 	menu := main.CurMenu()
+	if queue, ok := menu.(*TogetherQueueMenu); ok && !curPlaying {
+		queue.Action(n.App, main.SelectedIndex())
+		return
+	}
 
 	menuKey := menu.GetMenuKey()
 	if menuKey == actionMenuKey {
@@ -914,33 +964,8 @@ func shareItem(n *Netease, isSelected bool, selectedIndex int) {
 			itemToShare = song
 		}
 	} else {
-		main := n.MustMain()
-		menu := main.CurMenu()
-		selectedIndex := menu.RealDataIndex(selectedIndex)
-		if sharer, ok := menu.(composer.Sharer); ok {
-			itemToShare = sharer.ItemToShare(selectedIndex)
-		} else { // 兼容旧菜单类型
-			switch me := menu.(type) {
-			case SongsMenu:
-				if selectedIndex < len(me.Songs()) {
-					itemToShare = me.Songs()[selectedIndex]
-				}
-			case AlbumsMenu:
-				if selectedIndex < len(me.Albums()) {
-					itemToShare = me.Albums()[selectedIndex]
-				}
-			case ArtistsMenu:
-				if selectedIndex < len(me.Artists()) {
-					itemToShare = me.Artists()[selectedIndex]
-				}
-			case PlaylistsMenu:
-				if selectedIndex < len(me.Playlists()) {
-					itemToShare = me.Playlists()[selectedIndex]
-				}
-			default:
-				slog.Error(fmt.Sprintf("不支持的分享页面: %T", me))
-			}
-		}
+		menu := n.MustMain().CurMenu()
+		itemToShare = selectedItem(menu, menu.RealDataIndex(selectedIndex))
 	}
 
 	if itemToShare == nil {

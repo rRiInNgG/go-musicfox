@@ -1,3 +1,4 @@
+// Package configs loads, validates, and upgrades application and theme configuration.
 package configs
 
 import (
@@ -5,12 +6,12 @@ import (
 	"image/color"
 	"math/rand"
 	"strings"
+	"sync"
 
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/util"
-
 	"github.com/anhoder/foxful-cli/symbol"
+	"github.com/anhoder/foxful-cli/util"
 )
 
 // ThemeFile represents a TOML-mappable theme definition.
@@ -75,6 +76,16 @@ type HighlightsConfig struct {
 type PopupConfig struct {
 	Surface string `toml:"surface"`
 	Border  string `toml:"border"`
+
+	Action        PopupActionConfig `toml:"action"`
+	ActionFocused PopupActionConfig `toml:"actionFocused"`
+	ActionHover   PopupActionConfig `toml:"actionHover"`
+}
+
+// PopupActionConfig overrides the foreground and background of popup actions.
+type PopupActionConfig struct {
+	Fg string `toml:"fg"`
+	Bg string `toml:"bg"`
 }
 
 // ThemeNotificationConfig mirrors the foxful-cli NotificationTheme.
@@ -269,6 +280,17 @@ func (v ThemeVariant) toTheme() style.Theme {
 	if v.Popup.Border != "" {
 		t.Popup.Border = parseColor(v.Popup.Border)
 	}
+	applyPopupAction := func(dst *style.Highlight, src PopupActionConfig) {
+		if src.Fg != "" {
+			dst.Fg = parseColor(src.Fg)
+		}
+		if src.Bg != "" {
+			dst.Bg = parseColor(src.Bg)
+		}
+	}
+	applyPopupAction(&t.Popup.Action, v.Popup.Action)
+	applyPopupAction(&t.Popup.ActionFocused, v.Popup.ActionFocused)
+	applyPopupAction(&t.Popup.ActionHover, v.Popup.ActionHover)
 
 	// Notification
 	if v.Notification.Surface != "" {
@@ -616,9 +638,35 @@ type ResolvedAppStyles struct {
 	ConfigTableSelectedBg lipgloss.Style
 }
 
+// appColorsCache memoizes the reflection-based resolution of the current
+// StyleSet. Resolving per render frame allocated tens of kilobytes and was a
+// measurable share of GC pressure at animation frame rates.
+var appColorsCache struct {
+	mu     sync.RWMutex
+	gen    uint64
+	valid  bool
+	styles ResolvedAppStyles
+}
+
 // GetCurrentAppColors returns the resolved custom app styles from the current foxful-cli StyleSet.
 func GetCurrentAppColors() ResolvedAppStyles {
-	return style.CustomStyles[ResolvedAppStyles](style.CurrentStyleSet())
+	gen := style.StyleGeneration()
+	appColorsCache.mu.RLock()
+	if appColorsCache.valid && appColorsCache.gen == gen {
+		styles := appColorsCache.styles
+		appColorsCache.mu.RUnlock()
+		return styles
+	}
+	appColorsCache.mu.RUnlock()
+
+	styles := style.CustomStyles[ResolvedAppStyles](style.CurrentStyleSet())
+	if style.StyleGeneration() != gen {
+		return styles
+	}
+	appColorsCache.mu.Lock()
+	appColorsCache.styles, appColorsCache.gen, appColorsCache.valid = styles, gen, true
+	appColorsCache.mu.Unlock()
+	return styles
 }
 
 // IsUnsetColor reports whether c is nil or lipgloss' NoColor sentinel, meaning
@@ -652,7 +700,7 @@ func SafeGetForegroundColor(s lipgloss.Style, fallback color.Color) color.Color 
 // SafeGetBackground extracts the background color from a lipgloss.Style,
 // falling back to the provided default color string (ANSI name or hex).
 func SafeGetBackground(s lipgloss.Style, defaultStr string) color.Color {
-	if c := s.GetBackground(); c != nil {
+	if c := s.GetBackground(); !IsUnsetColor(c) {
 		return c
 	}
 	return parseColor(defaultStr)
@@ -669,7 +717,7 @@ func ResolveBackground(componentBg color.Color) color.Color {
 	if componentBg != nil {
 		return componentBg
 	}
-	if c := style.CurrentStyleSet().AppBackground.GetBackground(); c != nil {
+	if c := style.CurrentStyleSet().AppBackground.GetBackground(); !IsUnsetColor(c) {
 		return c
 	}
 	return nil
