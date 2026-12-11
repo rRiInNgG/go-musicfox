@@ -469,13 +469,20 @@ func (p *Page) View(a *model.App) string {
 	lyricStart := -1
 	controlsLine := -1
 	progressLine := -1
+	// Center the transport controls in the window, matching the footer row
+	// renderer. Centering inside contentWidth and then shifting by groupLeft
+	// composes two floor divisions and can disagree by one cell on an odd
+	// window width, leaving the rendered icons outside their hit boxes.
 	controlBar := p.controlsView(contentWidth)
 	if controlBar != "" {
+		barWidth := ansi.StringWidth(controlBar)
+		delta := max(0, (width-barWidth)/2) - max(0, (contentWidth-barWidth)/2)
 		for i := range p.controlButtons {
 			if p.controlButtons[i].width > 0 {
-				p.controlButtons[i].x += groupLeft
+				p.controlButtons[i].x += delta
 			}
 		}
+		p.buttonX += delta
 	}
 	progressRows := 0
 	if cfg.ShowProgress && contentHeight >= 2 {

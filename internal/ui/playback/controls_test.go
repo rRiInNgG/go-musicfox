@@ -198,6 +198,49 @@ func TestPlaybackLikeControlTogglesAndReflectsState(t *testing.T) {
 	}
 }
 
+func TestControlHitboxesFollowCenteredRowAfterResize(t *testing.T) {
+	for _, width := range []int{101, 121, 141, 181} {
+		t.Run(fmt.Sprintf("width%d", width), func(t *testing.T) {
+			a, p, _ := newPlaybackPageTest(t)
+			p.deps.Liked = func(int64) bool { return false }
+			p.deps.ToggleLike = func(int64) tea.Cmd { return nil }
+			size := tea.WindowSizeMsg{Width: width, Height: 40}
+			a.Update(size)
+			p.Update(size, a)
+			lines := strings.Split(ansi.Strip(p.View(a)), "\n")
+			if p.buttonY < 0 || p.buttonY >= len(lines) {
+				t.Fatalf("missing controls row: buttonY=%d", p.buttonY)
+			}
+			row := lines[p.buttonY]
+			bar := strings.TrimSpace(row)
+			want := (width - ansi.StringWidth(bar)) / 2
+			first := -1
+			for i, b := range p.controlButtons {
+				if b.width > 0 {
+					first = i
+					break
+				}
+			}
+			if first < 0 {
+				t.Fatal("no control buttons rendered")
+			}
+			if got := p.controlButtons[first].x; got != want {
+				t.Fatalf("first hitbox x=%d, rendered row starts at %d", got, want)
+			}
+			for i, b := range p.controlButtons {
+				if b.width == 0 {
+					continue
+				}
+				for x := b.x; x < b.x+b.width; x++ {
+					if got := p.controlAt(x, p.buttonY); got != i {
+						t.Fatalf("x=%d belongs to button %d, want %d", x, got, i)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestPlaybackPodcastHidesSongLikeControl(t *testing.T) {
 	a, p, state := newPlaybackPageTest(t)
 	reads, toggles := 0, 0
