@@ -46,6 +46,8 @@ type PopupAction struct {
 	ID       string
 	Label    string
 	IsCancel bool
+	Navigate bool // Left-click opens a page, menu, or URL.
+	Selected bool // Uses the focused action background as a persistent selected state.
 }
 
 // PopupDismissCause describes how a popup was dismissed.
@@ -264,6 +266,14 @@ func NewPopup(spec PopupSpec) (*Popup, error) {
 		return nil, fmt.Errorf("popup may have at most one cancel action")
 	}
 
+	initialFocus := 0
+	for i, action := range actions {
+		if action.Selected {
+			initialFocus = i
+			break
+		}
+	}
+
 	closeKeys := spec.CloseKeys
 	if closeKeys == nil {
 		closeKeys = []string{"esc"}
@@ -290,6 +300,7 @@ func NewPopup(spec PopupSpec) (*Popup, error) {
 		disableResize:       spec.DisableResize,
 		closeKeys:           closeKeySet,
 		disableOutsideClick: spec.DisableOutsideClick,
+		focusedAction:       initialFocus,
 		hoveredAction:       -1,
 	}, nil
 }
@@ -841,12 +852,15 @@ func (p *Popup) renderActions(styles style.PopupStyleSet, maxWidth int) popupAct
 	for i, action := range p.actions {
 		buttonStyle := styles.Action
 		switch {
+		case action.Selected:
+			// Selected actions use the hover background as a persistent state.
+			buttonStyle = styles.ActionHover.Underline(false)
 		case i == p.focusedAction && i == p.hoveredAction:
-			buttonStyle = styles.ActionFocused.Underline(true)
+			buttonStyle = styles.ActionHover.Inherit(styles.ActionFocused).Underline(action.Navigate)
 		case i == p.focusedAction:
 			buttonStyle = styles.ActionFocused
 		case i == p.hoveredAction:
-			buttonStyle = styles.ActionHover
+			buttonStyle = styles.ActionHover.Underline(action.Navigate)
 		}
 		button := buttonStyle.Render(action.Label)
 		buttonWidth := lipgloss.Width(button)

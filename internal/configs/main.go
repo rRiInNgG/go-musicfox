@@ -1,9 +1,11 @@
 package configs
 
 import (
-	"github.com/go-musicfox/netease-music/service"
+	"strings"
+	"time"
 
 	"github.com/anhoder/foxful-cli/symbol"
+	"github.com/go-musicfox/netease-music/service"
 )
 
 type MainOptions struct {
@@ -53,7 +55,60 @@ type MainConfig struct {
 	// 界面语言（如 "zh"、"zh-CN"、"en"），影响 foxful-cli 内置文案。留空跟随默认（中文）
 	Locale string `koanf:"locale"`
 	// 终端窗口标题同步
-	WindowTitle WindowTitleConfig `koanf:"windowTitle"`
+	WindowTitle  WindowTitleConfig  `koanf:"windowTitle"`
+	PlaybackPage PlaybackPageConfig `koanf:"playbackPage"`
+}
+
+// PlaybackPageConfig controls the idle playback display.
+type PlaybackPageConfig struct {
+	Enable             bool `koanf:"enable"`
+	IdleSeconds        int  `koanf:"idleSeconds"`
+	ShowSongInfo       bool `koanf:"showSongInfo"`
+	ShowPlaybackStatus bool `koanf:"showPlaybackStatus"`
+	ShowCover          bool `koanf:"showCover"`
+	ShowLyrics         bool `koanf:"showLyrics"`
+	ShowSpectrum       bool `koanf:"showSpectrum"`
+	ShowProgress       bool `koanf:"showProgress"`
+	CoverColors        bool `koanf:"coverColors"`
+	LyricStage         bool `koanf:"lyricStage"`
+	EnergyBreathing    bool `koanf:"energyBreathing"`
+	// EnergyEffect selects the breathing renderer: "ripple" or "spectrum".
+	EnergyEffect string `koanf:"energyEffect"`
+	// EnergyCentroid shifts effect hues between warm low frequencies and cool high frequencies.
+	EnergyCentroid bool `koanf:"energyCentroid"`
+	// EnergyStereo maps left and right channels to the two sides of the ring.
+	EnergyStereo bool `koanf:"energyStereo"`
+	// RippleTrail blends sub-frame ghost samples into the ripple effect.
+	RippleTrail bool `koanf:"rippleTrail"`
+}
+
+const (
+	// PlaybackEnergyEffectRipple draws expanding rounded contours around the cover.
+	PlaybackEnergyEffectRipple = "ripple"
+	// PlaybackEnergyEffectSpectrum arranges recent spectrum frames around the cover.
+	PlaybackEnergyEffectSpectrum = "spectrum"
+	// PlaybackEnergyEffectPulse emits expanding shockwaves on detected onsets.
+	PlaybackEnergyEffectPulse = "pulse"
+)
+
+// EnergyEffectStyle returns the configured energy effect, defaulting to ripples.
+func (c PlaybackPageConfig) EnergyEffectStyle() string {
+	switch strings.ToLower(strings.TrimSpace(c.EnergyEffect)) {
+	case PlaybackEnergyEffectSpectrum:
+		return PlaybackEnergyEffectSpectrum
+	case PlaybackEnergyEffectPulse:
+		return PlaybackEnergyEffectPulse
+	default:
+		return PlaybackEnergyEffectRipple
+	}
+}
+
+// IdleTimeout returns zero when automatic entry is disabled.
+func (c PlaybackPageConfig) IdleTimeout() time.Duration {
+	if c.IdleSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(c.IdleSeconds) * time.Second
 }
 
 // WindowTitleConfig 终端窗口标题（OSC 2）相关设置
@@ -265,7 +320,7 @@ type DesktopLyricsConfig struct {
 	SpectrumHeight    float64 `koanf:"spectrumHeight"`    // 频谱区域高度（像素）
 	SpectrumBarCount  int     `koanf:"spectrumBarCount"`  // 频段数量（≤64）
 	SpectrumBarGap    float64 `koanf:"spectrumBarGap"`    // 频段间距（像素）
-	SpectrumFPS       int     `koanf:"spectrumFPS"`       // 刷新帧率
+	SpectrumFPS       int     `koanf:"spectrumFPS"`       // Independent refresh rate (1–60, default 30).
 	SpectrumOpacity   float64 `koanf:"spectrumOpacity"`   // 频谱整体透明度
 	SpectrumStyle     string  `koanf:"spectrumStyle"`     // 样式："bar"(默认) / "mirror"
 	SpectrumColorLow  string  `koanf:"spectrumColorLow"`  // 低频颜色（hex）
@@ -307,6 +362,15 @@ type CoverConfig struct {
 type PprofConfig struct {
 	// pprof 端口
 	Port int `koanf:"port"`
+}
+
+// SpectrumInterval returns the desktop spectrum refresh interval, capped at 60 FPS.
+func (c DesktopLyricsConfig) SpectrumInterval() time.Duration {
+	fps := c.SpectrumFPS
+	if fps <= 0 {
+		fps = 30
+	}
+	return time.Second / time.Duration(min(fps, 60))
 }
 
 // SpectrumEffectiveHeight 返回有效频谱高度（启用时 > 0）

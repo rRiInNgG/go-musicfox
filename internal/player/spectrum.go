@@ -49,11 +49,12 @@ type SpectrumFrame struct {
 	LevelsR [SpectrumBandCount]float64
 	PhasesL [SpectrumBandCount]float64
 	PhasesR [SpectrumBandCount]float64
+	// Stereo reports whether LevelsR carries a separate right channel.
+	Stereo bool
 }
 
 // RawSampleFrame holds raw PCM time-domain samples for oscilloscope/vectorscope.
-// SamplesL and SamplesR are freshly-allocated snapshots of the ring buffer;
-// Count is the number of valid samples in each slice.
+// Each caller owns its snapshot buffers, which may be reused on the next read.
 type RawSampleFrame struct {
 	SamplesL   []float64
 	SamplesR   []float64
@@ -63,7 +64,7 @@ type RawSampleFrame struct {
 
 type SpectrumProvider interface {
 	Spectrum() SpectrumFrame
-	RawSamples() RawSampleFrame
+	RawSamples(dst RawSampleFrame) RawSampleFrame
 }
 
 type spectrumSlot struct {
@@ -91,26 +92,24 @@ type PCMAnalyzer struct {
 	frame   SpectrumFrame
 
 	// Raw PCM ring buffer for oscilloscope/vectorscope.
+	rawMu         sync.RWMutex
 	rawRingL      [rawSampleBufferSize]float64
 	rawRingR      [rawSampleBufferSize]float64
 	rawRingPos    atomic.Uint32
 	rawRingCount  atomic.Uint32
 	rawSampleRate atomic.Uint64 // math.Float64bits(sampleRate)
 
-	rawMu   sync.RWMutex
-	rawSnap RawSampleFrame // pre-allocated snapshot buffers
+	window   [spectrumFFTSize]float64
+	fft      [spectrumFFTSize]complex128
+	fftR     [spectrumFFTSize]complex128
+	interval time.Duration
 
-	window       [spectrumFFTSize]float64
-	fft          [spectrumFFTSize]complex128
-	fftR         [spectrumFFTSize]complex128
-	interval     time.Duration
-
-	springL      harmonica.Spring
-	positionsL   [SpectrumBandCount]float64
-	velocitiesL  [SpectrumBandCount]float64
-	springR      harmonica.Spring
-	positionsR   [SpectrumBandCount]float64
-	velocitiesR  [SpectrumBandCount]float64
+	springL     harmonica.Spring
+	positionsL  [SpectrumBandCount]float64
+	velocitiesL [SpectrumBandCount]float64
+	springR     harmonica.Spring
+	positionsR  [SpectrumBandCount]float64
+	velocitiesR [SpectrumBandCount]float64
 
 	// FFT frame averaging (scope-tui spectroscope average feature).
 	avgLevelsL [SpectrumBandCount]float64 // previous averaged L levels (EMA)
@@ -118,6 +117,19 @@ type PCMAnalyzer struct {
 
 	target    SpectrumFrame // last known target, persists across dry ticks
 	processed uint64
+	// stereo records that the current source delivers a right channel, even
+	// when that channel is momentarily silent.
+	stereo bool
+}
+
+// spectrumAnalysisInterval serves terminal animation and desktop lyrics at their highest rate.
+func spectrumAnalysisInterval(cfg configs.MainConfig) time.Duration {
+	interval := cfg.FrameRate.Interval()
+	desktop := cfg.Lyric.DesktopLyrics
+	if desktopLyricsAvailable && desktop.Enable && desktop.SpectrumEnabled {
+		interval = min(interval, desktop.SpectrumInterval())
+	}
+	return interval
 }
 
 func NewPCMAnalyzer(interval time.Duration) *PCMAnalyzer {
@@ -131,8 +143,6 @@ func NewPCMAnalyzer(interval time.Duration) *PCMAnalyzer {
 		springL:  harmonica.NewSpring(interval.Seconds(), 9, 1),
 		springR:  harmonica.NewSpring(interval.Seconds(), 9, 1),
 	}
-	a.rawSnap.SamplesL = make([]float64, rawSampleBufferSize)
-	a.rawSnap.SamplesR = make([]float64, rawSampleBufferSize)
 	for i := range a.window {
 		a.window[i] = 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/float64(spectrumFFTSize-1)))
 	}
@@ -235,6 +245,7 @@ func (a *PCMAnalyzer) analyzeLatest() {
 		a.avgLevelsL = [SpectrumBandCount]float64{}
 		a.avgLevelsR = [SpectrumBandCount]float64{}
 		a.target = SpectrumFrame{}
+		a.stereo = false
 		a.processed = gen
 	}
 
@@ -291,6 +302,7 @@ func (a *PCMAnalyzer) analyzeLatest() {
 
 	// Right channel FFT
 	if latest.hasStereo {
+		a.stereo = true
 		if configs.AppConfig != nil && configs.AppConfig.Main.Visualizer.IsMono() {
 			// Mono mode: skip right FFT, use left channel for all
 			a.target.LevelsR = a.target.LevelsL
@@ -467,6 +479,7 @@ func (a *PCMAnalyzer) springFrame(target SpectrumFrame) SpectrumFrame {
 		frame.Levels = frame.LevelsL
 		frame.PhasesL = target.PhasesL
 		frame.PhasesR = target.PhasesL
+		frame.Stereo = false
 		return frame
 	}
 
@@ -505,6 +518,7 @@ func (a *PCMAnalyzer) springFrame(target SpectrumFrame) SpectrumFrame {
 	// Pass phases through unchanged (spring doesn't apply to phase).
 	frame.PhasesL = target.PhasesL
 	frame.PhasesR = target.PhasesR
+	frame.Stereo = a.stereo
 
 	return frame
 }
@@ -583,27 +597,29 @@ func (a *PCMAnalyzer) Spectrum() SpectrumFrame {
 	return a.frame
 }
 
-// RawSamples returns a linearized snapshot of the raw PCM ring buffer
-// for oscilloscope and vectorscope rendering.
-func (a *PCMAnalyzer) RawSamples() RawSampleFrame {
+// RawSamples linearizes the PCM ring into caller-owned, reusable buffers.
+func (a *PCMAnalyzer) RawSamples(dst RawSampleFrame) RawSampleFrame {
+	a.rawMu.RLock()
+	defer a.rawMu.RUnlock()
 	pos := int(a.rawRingPos.Load())
 	count := int(a.rawRingCount.Load())
-	sr := math.Float64frombits(a.rawSampleRate.Load())
-
-	a.rawMu.Lock()
-	defer a.rawMu.Unlock()
-
-	snap := &a.rawSnap
-	// Linearize the circular buffer: oldest = count samples before pos.
-	start := (pos - count + rawSampleBufferSize) % rawSampleBufferSize
-	for i := 0; i < count; i++ {
-		idx := (start + i) % rawSampleBufferSize
-		snap.SamplesL[i] = a.rawRingL[idx]
-		snap.SamplesR[i] = a.rawRingR[idx]
+	if cap(dst.SamplesL) < count {
+		dst.SamplesL = make([]float64, rawSampleBufferSize)
 	}
-	snap.Count = count
-	snap.SampleRate = sr
-	return *snap
+	if cap(dst.SamplesR) < count {
+		dst.SamplesR = make([]float64, rawSampleBufferSize)
+	}
+	dst.SamplesL = dst.SamplesL[:count]
+	dst.SamplesR = dst.SamplesR[:count]
+	start := (pos - count + rawSampleBufferSize) % rawSampleBufferSize
+	for i := range count {
+		idx := (start + i) % rawSampleBufferSize
+		dst.SamplesL[i] = a.rawRingL[idx]
+		dst.SamplesR[i] = a.rawRingR[idx]
+	}
+	dst.Count = count
+	dst.SampleRate = math.Float64frombits(a.rawSampleRate.Load())
+	return dst
 }
 
 func (a *PCMAnalyzer) Close() {

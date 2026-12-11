@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -12,7 +13,9 @@ import (
 	"github.com/go-musicfox/netease-music/service"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/internal/keybindings"
 	"github.com/go-musicfox/go-musicfox/internal/lyric"
+	neteaseapi "github.com/go-musicfox/go-musicfox/internal/netease"
 	"github.com/go-musicfox/go-musicfox/internal/player"
 	"github.com/go-musicfox/go-musicfox/internal/playlist"
 	control "github.com/go-musicfox/go-musicfox/internal/remote_control"
@@ -20,6 +23,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/storage"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
 	"github.com/go-musicfox/go-musicfox/internal/types"
+	playbackpage "github.com/go-musicfox/go-musicfox/internal/ui/playback"
 	"github.com/go-musicfox/go-musicfox/utils/app"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
 	"github.com/go-musicfox/go-musicfox/utils/likelist"
@@ -82,15 +86,21 @@ type Player struct {
 
 	lyricService *lyric.Service
 
-	playErrCount    int // 错误计数，当错误连续超过5次，停止播放
-	stateHandler    *control.RemoteControl
+	playErrCount int // 错误计数，当错误连续超过5次，停止播放
+	stateHandler interface {
+		SetPlayingInfo(control.PlayingInfo)
+		SetPosition(time.Duration)
+		EmitSeeked(time.Duration)
+		Release()
+	}
 	ctrl            chan CtrlSignal
 	gaplessMu       sync.Mutex
 	gaplessPending  int64
 	gaplessLoading  bool
 	gaplessTriedFor int64
 
-	renderTicker *tickerByPlayer // renderTicker 用于渲染
+	renderTicker    *tickerByPlayer // renderTicker 用于渲染
+	controlActivity playbackpage.ControlActivity
 
 	// mprisPosThrottle 限制 MPRIS Position 属性更新频率：每个时间 tick 都
 	// 广播会以 UI 帧率灌满 DBus 会话总线（60fps 时 60 次/秒）。
@@ -121,6 +131,10 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 	ctx, p.cancel = context.WithCancel(context.Background())
 
 	p.Player = player.NewPlayerFromConfig()
+	if dl := n.DesktopLyrics(); dl != nil {
+		provider, _ := p.Player.(player.SpectrumProvider)
+		dl.SetSpectrumProvider(provider)
+	}
 	var gaplessTransitions <-chan player.GaplessTransition
 	if gapless, ok := p.Player.(player.GaplessPlayer); ok {
 		gaplessTransitions = gapless.GaplessTransitionChan()
@@ -171,7 +185,8 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 				if pos := p.PassedTime(); p.mprisPosThrottle.shouldEmit(pos, time.Now()) {
 					p.stateHandler.SetPosition(pos)
 				}
-				if duration.Seconds()-p.CurMusic().Duration.Seconds() > 10 {
+				// Duration 为 0 的直链（直播流）没有结束时间，不自动切歌。
+				if curDuration := p.CurMusic().Duration; curDuration > 0 && duration.Seconds()-curDuration.Seconds() > 10 {
 					p.NextSong(false)
 				}
 				p.maybePreloadGapless(duration)
@@ -181,7 +196,10 @@ func NewPlayer(n *Netease, lyricService *lyric.Service) *Player {
 				// Update desktop lyrics
 				p.updateDesktopLyrics()
 
-				if p.renderTicker != nil {
+				// The playback page drives its own frame tick. Pushing the
+				// player time tick as well would render every frame twice at
+				// the configured frame rate.
+				if p.renderTicker != nil && !p.onPlaybackPage() {
 					select {
 					case p.renderTicker.c <- time.Now():
 					default:
@@ -256,19 +274,25 @@ func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
 	p.cancelGaplessPreload()
 	p.reporter.ReportEnd(p.PlayedTime())
 
+	// Live radio uses a synthetic negative id and a transient URL that is not
+	// persisted. If such an entry comes from an old snapshot, fail visibly.
+	if song.Id < 0 && song.DirectURL == "" {
+		go notify.Notify(notify.NotifyContent{
+			Title: model.T(MsgBroadcastLiveExpired),
+			Level: notify.ToastWarning,
+		})
+		return
+	}
+
 	loading := model.NewLoading(p.netease.MustMain())
 	loading.Start()
 	defer loading.Complete()
 
 	table := storage.NewTable()
-	_ = table.SetByKVModel(storage.PlayerSnapshot{}, storage.PlayerSnapshot{
-		CurSongIndex:     p.CurSongIndex(),
-		Playlist:         p.Playlist(),
-		PlaylistUpdateAt: p.playlistUpdateAt,
-	})
+	_ = table.SetByKVModel(storage.PlayerSnapshot{}, storage.NewPlayerSnapshot(p.CurSongIndex(), p.Playlist(), p.playlistUpdateAt))
 
 	p.LocatePlayingSong()
-	p.Pause()
+	p.Player.Pause()
 	url, musicType, err := p.getPlayInfo(song)
 
 	var skip bool
@@ -296,17 +320,26 @@ func (p *Player) PlaySong(song structs.Song, direction PlayDirection) {
 		return
 	}
 
-	p.lyricService.LoadSong(context.Background(), song)
+	if song.Id > 0 {
+		p.lyricService.LoadSong(context.Background(), song)
+	}
 
 	p.Play(player.URLMusic{
 		URL:  url,
 		Song: song,
 		Type: player.SongTypeMapping[musicType],
 	})
+	if direction == DurationPrev {
+		p.recordPlaybackControl(keybindings.OpPrevious)
+	} else {
+		p.recordPlaybackControl(keybindings.OpNext)
+	}
 	slog.Info("Start play song", slog.String("url", url), slog.String("type", musicType), slog.Any("song", song))
 
-	// 上报开始播放
-	p.reporter.ReportStart(song)
+	// 上报开始播放（直播流使用合成负数 ID，不上报）
+	if song.Id > 0 {
+		p.reporter.ReportStart(song)
+	}
 
 	go notify.Notify(notify.NotifyContent{
 		Title:     "正在播放: " + song.Name,
@@ -355,20 +388,30 @@ func (p *Player) CurSongIndex() int {
 }
 
 func (p *Player) CurSong() structs.Song {
-	index := p.CurSongIndex()
-	if index < 0 || len(p.Playlist()) <= index {
+	// Read the song directly: copying the whole playlist here multiplied the
+	// queue size by every per-frame caller (status, lyrics, palette, ripples).
+	song, err := p.playlistManager.GetCurrentSong()
+	if err != nil {
 		return structs.Song{}
 	}
-	return p.Playlist()[index]
+	return song
+}
+
+// PlayingSongID returns the track loaded by the audio engine, not the queue selection.
+func (p *Player) PlayingSongID() int64 {
+	return p.Player.CurMusic().Id
 }
 
 // NextSong 下一曲
 func (p *Player) NextSong(manual bool) {
+	if manual && p.netease.blockLocalPlayback() {
+		return
+	}
 	index := p.CurSongIndex()
 	playlistLen := len(p.Playlist())
 
 	// 到达底部，则触发翻页或加载更多
-	if playlistLen == 0 || index >= playlistLen-1 {
+	if p.Mode() != types.PmIntelligent && (playlistLen == 0 || index >= playlistLen-1) {
 		main := p.netease.MustMain()
 		if p.InPlayingMenu() {
 			if main.IsDualColumn() && index%2 == 0 {
@@ -386,7 +429,11 @@ func (p *Player) NextSong(manual bool) {
 	// 尝试获取下一首歌曲
 	song, err := p.playlistManager.NextSong(manual)
 	if err != nil {
-		slog.Error("Get next song error", slog.Any("err", err), slog.String("play_mode", p.playlistManager.GetPlayModeName()))
+		if p.Mode() == types.PmIntelligent && errors.Is(err, playlist.ErrNoNextSong) {
+			p.Intelligence(true)
+			return
+		}
+		slog.Error("Get next song error", slog.Any("err", err), slog.String("play_mode", p.playlistManager.GetPlayMode().Name()))
 		return
 	}
 
@@ -395,6 +442,9 @@ func (p *Player) NextSong(manual bool) {
 
 // PreviousSong 上一曲
 func (p *Player) PreviousSong(manual bool) {
+	if manual && p.netease.blockLocalPlayback() {
+		return
+	}
 	index := p.CurSongIndex()
 	playlistLen := len(p.Playlist())
 	if playlistLen == 0 || index >= playlistLen-1 {
@@ -413,7 +463,7 @@ func (p *Player) PreviousSong(manual bool) {
 	}
 
 	if song, err := p.playlistManager.PreviousSong(manual); err == nil {
-		p.PlaySong(song, DurationNext)
+		p.PlaySong(song, DurationPrev)
 	}
 }
 
@@ -425,6 +475,9 @@ func (p *Player) Seek(duration time.Duration) {
 
 // SetMode 设置播放模式
 func (p *Player) SetMode(playMode types.Mode) {
+	if p.netease.blockLocalPlayback() {
+		return
+	}
 	p.cancelGaplessPreload()
 	if p.lastMode != p.netease.player.Mode() {
 		p.lastMode = p.netease.player.Mode()
@@ -556,48 +609,157 @@ func (p *Player) getPlayInfo(song structs.Song) (string, string, error) {
 	return url, musicType, err
 }
 
-// Intelligence 智能/心动模式
+// intelligenceSelectedLikedSong returns the selected song when the current
+// menu is the user's liked playlist. It is the first seed candidate for a
+// heartbeat run started with P.
+func (p *Player) intelligenceSelectedLikedSong(user *structs.User) (structs.Song, bool) {
+	main := p.netease.MustMain()
+	menu := main.CurMenu()
+	detail, ok := menu.(*PlaylistDetailMenu)
+	if !ok || detail.PlaylistId() != user.MyLikePlaylistID {
+		return structs.Song{}, false
+	}
+	index := menu.RealDataIndex(main.SelectedIndex())
+	songs := detail.Songs()
+	if index < 0 || index >= len(songs) || songs[index].Id == 0 {
+		return structs.Song{}, false
+	}
+	return songs[index], true
+}
+
+// Intelligence starts or extends the heartbeat mode.
+//
+// When appendMode is false (P), the seed is chosen in priority order: the
+// selected song in the liked playlist, the actively playing song when it is
+// liked, or a random liked song. The queue is replaced with the seed followed
+// by recommendations. If the seed is already loaded and playing, only the
+// queue is replaced and playback keeps its current position.
+//
+// When appendMode is true (the heartbeat queue is exhausted), a random liked
+// song is used only for the recommendation request and the returned songs are
+// appended to the existing queue before advancing to the first new one.
 func (p *Player) Intelligence(appendMode bool) model.Page {
-	var (
-		main    = p.netease.MustMain()
-		curMenu = main.CurMenu()
-	)
-	playlist, ok := curMenu.(*PlaylistDetailMenu)
-	if !ok {
+	if p.netease.blockLocalPlayback() {
 		return nil
 	}
-
-	selectedIndex := curMenu.RealDataIndex(main.SelectedIndex())
-	if selectedIndex >= len(playlist.songs) {
+	fail := func() model.Page {
+		notify.Notify(notify.NotifyContent{Title: model.T(MsgIntelligenceFailed), Level: notify.ToastError})
 		return nil
 	}
-
-	if _struct.CheckUserInfo(p.netease.user) == _struct.NeedLogin {
-		page, _ := p.netease.ToLoginPage(nil)
+	login := func() model.Page {
+		// A continuation must not interrupt playback with a login page.
+		if appendMode {
+			return fail()
+		}
+		page, _ := p.netease.ToLoginPage(func() model.Page {
+			return p.Intelligence(appendMode)
+		})
 		return page
 	}
+	if _struct.CheckUserInfo(p.netease.user) == _struct.NeedLogin {
+		return login()
+	}
 
-	// 获取智能推荐歌曲
+	user := p.netease.user
+	if user.MyLikePlaylistID == 0 {
+		// Resolve the liked playlist lazily when the cached user lacks it; the
+		// first playlist of the account is the liked one.
+		code, playlists, _ := neteaseapi.FetchUserPlaylists(user.UserId, 1, 0)
+		if code == _struct.NeedLogin {
+			return login()
+		}
+		if code != _struct.Success || len(playlists) == 0 {
+			return fail()
+		}
+		user.MyLikePlaylistID = playlists[0].Id
+	}
+
+	// P-triggered runs choose a seed by priority; continuation runs only need a
+	// random liked song for the recommendation request.
+	var (
+		songID    int64
+		seedSong  structs.Song
+		playingID int64
+		playing   bool
+	)
+	if !appendMode {
+		playingID = p.PlayingSongID()
+		playing = p.State() == types.Playing
+		if selected, ok := p.intelligenceSelectedLikedSong(user); ok {
+			seedSong = selected
+			songID = selected.Id
+		}
+		// Only an actively playing track keeps its position. A loaded track
+		// that is not playing is discarded and falls back to the random branch
+		// instead of being resumed.
+		if seedSong.Id != 0 && seedSong.Id == playingID && !playing {
+			seedSong = structs.Song{}
+			songID = 0
+		}
+	}
+	if songID == 0 {
+		// Ensure the liked cache before checking the playing track or picking a
+		// random song: a cold cache cannot tell whether it is liked.
+		if likelist.RandomSongID(user.UserId) == 0 {
+			code := likelist.RefreshLikeList(user.UserId)
+			if code == _struct.NeedLogin {
+				return login()
+			}
+			if code != _struct.Success {
+				return fail()
+			}
+		}
+		// Second priority: the actively playing song when it is liked.
+		if playing && playingID > 0 && likelist.IsLikeSong(playingID) {
+			seedSong = p.Player.CurMusic().Song
+			songID = playingID
+		}
+		if songID == 0 {
+			// Third priority, or fallback when an earlier candidate was
+			// discarded.
+			songID = likelist.RandomSongID(user.UserId)
+			if songID == 0 {
+				notify.Notify(notify.NotifyContent{Title: model.T(MsgIntelligenceEmpty), Level: notify.ToastWarning})
+				return nil
+			}
+		}
+	}
+	if !appendMode && seedSong.Id == 0 {
+		// Menu and playing seeds are already complete; a random seed still
+		// needs its details fetched before it can be queued.
+		seedSongs, seedCode := neteaseapi.FetchSongsByIDs([]int64{songID})
+		if seedCode == _struct.NeedLogin {
+			return login()
+		}
+		if seedCode != _struct.Success || len(seedSongs) == 0 {
+			return fail()
+		}
+		seedSong = seedSongs[0]
+	}
+
+	// Use the liked playlist as the taste scope; the seed doubles as
+	// startMusicId.
 	intelligenceService := service.PlaymodeIntelligenceListService{
-		SongId:       strconv.FormatInt(playlist.songs[selectedIndex].Id, 10),
-		PlaylistId:   strconv.FormatInt(playlist.playlistId, 10),
-		StartMusicId: strconv.FormatInt(playlist.songs[selectedIndex].Id, 10),
+		SongId:       strconv.FormatInt(songID, 10),
+		PlaylistId:   strconv.FormatInt(user.MyLikePlaylistID, 10),
+		StartMusicId: strconv.FormatInt(songID, 10),
 	}
 	code, response := intelligenceService.PlaymodeIntelligenceList()
 	codeType := _struct.CheckCode(code)
 	if codeType == _struct.NeedLogin {
-		page, _ := p.netease.ToLoginPage(func() model.Page {
-			p.Intelligence(appendMode)
-			return nil
-		})
-		return page
+		return login()
 	} else if codeType != _struct.Success {
-		return nil
+		return fail()
 	}
 	songs := _struct.GetIntelligenceSongs(response)
 
 	var song structs.Song
 	if appendMode {
+		// The heartbeat queue is exhausted: append a new batch and advance to
+		// its first song without disturbing the existing queue.
+		if len(songs) == 0 {
+			return fail()
+		}
 		_ = p.playlistManager.Initialize(p.CurSongIndex(), append(p.Playlist(), songs...))
 		p.playlistUpdateAt = time.Now()
 		var err error
@@ -606,11 +768,18 @@ func (p *Player) Intelligence(appendMode bool) model.Page {
 			return nil
 		}
 	} else {
+		// A new heartbeat run replaces the queue with the seed plus
+		// recommendations, starting at the seed.
 		p.SetMode(types.PmIntelligent)
 		p.playingMenuKey = "Intelligent"
-		_ = p.playlistManager.Initialize(0, append([]structs.Song{playlist.songs[selectedIndex]}, songs...))
+		_ = p.playlistManager.Initialize(0, append([]structs.Song{seedSong}, songs...))
 		p.playlistUpdateAt = time.Now()
-		song = p.Playlist()[0]
+		// Keep the audio untouched when the seed is already playing: only the
+		// queue is replaced, so progress and play state are preserved.
+		if playing && seedSong.Id == playingID {
+			return nil
+		}
+		song = seedSong
 	}
 
 	p.PlaySong(song, DurationNext)
@@ -666,6 +835,9 @@ func (p *Player) toggleOrStart() {
 }
 
 func (p *Player) handleControlSignal(signal CtrlSignal) {
+	if p.netease.localPlaybackLocked() && signal.Type != CtrlRerender {
+		return
+	}
 	switch signal.Type {
 	case CtrlPaused:
 		p.Pause()
@@ -709,7 +881,7 @@ func (p *Player) PlayingInfo() control.PlayingInfo {
 		TrackID:        song.Id,
 		QueueIndex:     p.CurSongIndex(),
 		QueueCount:     len(p.Playlist()),
-		Liked:          likelist.IsLikeSong(song.Id),
+		Liked:          song.CanLike() && likelist.IsLikeSong(song.Id),
 		PicUrl:         song.PicUrl,
 		Name:           song.Name,
 		Album:          song.Album.Name,
@@ -735,6 +907,16 @@ func modeToLoopStatusAndShuffle(mode types.Mode) (loopStatus string, shuffle boo
 	default:
 		return "None", false
 	}
+}
+
+// onPlaybackPage reports whether the standalone playback page is active; that
+// page owns its render cadence, so player time ticks must not force a redraw.
+func (p *Player) onPlaybackPage() bool {
+	if p.netease == nil {
+		return false
+	}
+	page := p.netease.CurPage()
+	return page != nil && page.Type() == playbackpage.PageType
 }
 
 func (p *Player) RenderTicker() model.Ticker {
@@ -772,19 +954,5 @@ func (p *Player) updateDesktopLyrics() {
 		}
 	case types.Stopped:
 		dl.Hide()
-	}
-
-	// Notify desktop lyrics whether the current player supports spectrum.
-	// When false, the desktop lyrics window does not reserve background space
-	// for spectrum bars even if SpectrumEnabled is true in config.
-	_, hasSpectrum := p.Player.(player.SpectrumProvider)
-	dl.SetSpectrumAvailable(hasSpectrum)
-
-	// Pass spectrum data to desktop lyrics for GPU visualization
-	if state == types.Playing || state == types.Paused {
-		if provider, ok := p.Player.(player.SpectrumProvider); ok {
-			dl.UpdateSpectrum(provider.Spectrum())
-			dl.UpdateRawSamples(provider.RawSamples())
-		}
 	}
 }

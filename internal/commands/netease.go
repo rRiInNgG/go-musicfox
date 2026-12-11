@@ -1,3 +1,4 @@
+// Package commands contains the CLI commands for the musicfox application.
 package commands
 
 import (
@@ -8,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/anhoder/foxful-cli/model"
+	neteaseutil "github.com/go-musicfox/netease-music/util"
 	"github.com/gookit/gcli/v2"
 	"github.com/mattn/go-runewidth"
 
@@ -18,7 +20,6 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/ui"
 	"github.com/go-musicfox/go-musicfox/utils/errorx"
 	"github.com/go-musicfox/go-musicfox/utils/slogx"
-	neteaseutil "github.com/go-musicfox/netease-music/util"
 )
 
 func NewPlayerCommand() *gcli.Command {
@@ -76,8 +77,10 @@ func runPlayer(_ *gcli.Command, _ []string) error {
 			options.TeaOptions = []tea.ProgramOption{
 				tea.WithHardTabs(false),
 				netease.WindowTitleProgramOption(),
+				netease.PlaybackPageProgramOption(),
 			}
 			options.LocalSearchMenu = ui.NewLocalSearchMenu(netease)
+			options.UnknownMsgHandler = netease.PlaybackPageMsgHandle
 			options.Components = append(options.Components, netease.Components()...)
 			options.KBControllers = append(options.KBControllers, eventHandler)
 			options.MouseControllers = append(options.MouseControllers, eventHandler)
@@ -92,7 +95,7 @@ func runPlayer(_ *gcli.Command, _ []string) error {
 
 			// 状态栏：若配置启用，注入队列位置与音质中间文本
 			if options.StatusBar != nil {
-				options.StatusBar = ui.NewQueueQualityStatusBar(netease.Player())
+				options.StatusBar = ui.NewQueueQualityStatusBar(netease.Player(), netease)
 			}
 
 			if options.DynamicRowCount {

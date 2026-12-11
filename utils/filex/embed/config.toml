@@ -46,6 +46,41 @@ enable = true
 # 启动页与未播放歌曲时显示的标题
 idle = "musicfox"
 
+# 独立播放页，可通过快捷键进入或闲置后自动进入，使用「收起」返回原菜单
+[main.playbackPage]
+# 是否启用播放页（关闭后手动和自动入口均不可用）
+enable = true
+# 无键鼠操作后自动进入的等待秒数；小于等于 0 时禁用自动进入，仍可使用快捷键
+idleSeconds = 10
+# 以下显示开关仅影响播放页，不受主菜单对应开关影响
+# 封面、歌词和频谱复用现有渲染样式设置
+# 是否显示歌名、歌手和专辑
+showSongInfo = true
+# 是否显示播放状态和模式
+showPlaybackStatus = true
+# 是否在终端支持时显示专辑封面
+showCover = true
+# 是否显示歌词及已开启的翻译
+showLyrics = true
+# 是否在播放引擎提供 PCM 音频时显示频谱
+showSpectrum = true
+# 是否显示播放进度和时间
+showProgress = true
+# 是否独立使用封面取色渲染播放页强调色，不改变全局主题
+coverColors = true
+# 是否强调当前歌词及逐字进度，并显示前后文和时间轴倒计时
+lyricStage = true
+# 是否根据 PCM 音频能量绘制封面呼吸效果，需要开启 showCover 且引擎支持 PCM
+energyBreathing = true
+# 能量呼吸样式：ripple(扩散涟漪，默认), spectrum(频带随时间的径向频谱), pulse(节拍冲击波)
+energyEffect = "ripple"
+# 频谱质心配色：整体色相随低频/高频偏暖或偏冷
+energyCentroid = true
+# 立体声分侧：左右声道分别驱动环带两侧
+energyStereo = true
+# 时间拖尾：仅 ripple 样式在低帧率下叠加子帧残影
+rippleTrail = true
+
 # 实时频谱显示（目前仅支持 osx, beep 播放引擎）
 # 调高 main.frameRate 更丝滑
 [main.visualizer]
@@ -59,7 +94,7 @@ style = "oscilloscope"
 # 声道模式：dual(左右声道分开显示，默认) / mono(左右声道合并显示)
 channelMode = "mono"
 
-# Character overrides use the first single-column character; empty follows symbolPreset.
+# 字符覆写使用首个单列字符；留空时跟随 symbolPreset 字符集
 barHalfBlock = ""
 barFullBlock = ""
 barEmptyBlock = ""
@@ -80,9 +115,9 @@ mirrorBarEmptyBlock = ""
 lineMode = "braille"
 # 波段交叉点：满格
 lineFullBlock = ""
-# Interpolated segments follow the selected symbol preset.
+# 插值线段字符跟随所选字符集
 lineHalfBlock = ""
-# Preserve the existing dotted background in block mode; ASCII falls back to space.
+# 块模式保留现有点状背景；ASCII 字符集回退为空格
 lineEmptyBlock = "•"
 
 # dot 样式：braille(盲文，细腻) / block(块字符，醒目)
@@ -231,7 +266,7 @@ spectrumHeight = 60
 spectrumBarCount = 64
 # 频段间距（像素，默认 1）
 spectrumBarGap = 1
-# 频谱刷新帧率（默认 30）
+# 桌面频谱独立刷新帧率（1-60，默认 30；不受 main.frameRate 限制）
 spectrumFPS = 30
 # 频谱渲染样式："bar" / "line" / "capsule" / "dot" / "mirror" / "waveform" / "fire" / "led" / "circular" / "ring_arc" / "ripple"
 spectrumStyle = "line"
@@ -260,13 +295,13 @@ neteaseCookie = ""
 # 活跃主题名称（对应主题文件中的 name 字段，默认 "Default"）
 # 主题文件存放于 embed/themes/（内置）和 ~/.config/go-musicfox/themes/（用户自定义）
 activeTheme = "Default"
-# Semantic symbol set: nerd-font (default, Nerd Font v3), unicode (no special font), ascii.
-# Preset changes apply after restart. The first-run symbol hint can switch to unicode immediately.
-# Theme files can override keys in [symbols] and [symbols.<preset>].
+# 语义字符集：nerd-font（默认，需要 Nerd Font v3）、unicode（无需特殊字体）、ascii
+# 手动修改后重启生效；「Symbol 自检」弹窗可立即切换并保存
+# 主题文件可在 [symbols] 和 [symbols.<字符集>] 中覆写各个符号
 symbolPreset = "nerd-font"
 # 是否在界面顶部显示标题
 showTitle = true
-# Loading text override; empty uses the symbol preset.
+# 加载提示文字；留空时使用所选字符集的默认值
 loadingText = ""
 # 是否使用双列布局（需要等宽字体以获得最佳体验）
 doubleColumn = true
@@ -292,12 +327,12 @@ accessibleMode = false
 # 进度条渲染模式
 # 可选: "smooth"(平滑，默认), "wave"(波浪), "glow"(发光)
 renderMode = "smooth"
-# Character overrides; empty follows symbolPreset.
+# 已播放部分的字符覆写；留空时跟随 symbolPreset 字符集
 fullChar = ""
 fullCharWhenFirst = ""
 fullCharWhenLast = ""
 lastFullChar = ""
-# Empty-track character overrides.
+# 未播放部分的轨道字符覆写
 emptyChar = ""
 emptyCharWhenFirst = ""
 emptyCharWhenLast = ""
@@ -488,6 +523,8 @@ intelligence = ["P"]
 clearSongCache = ["u", "U"]
 logout = ["W"]
 curPlaylist = ["c", "C"]
+# 手动打开播放页（播放或暂停时可用，不受 idleSeconds 自动进入设置影响）
+openPlaybackPage = ["ctrl+p"]
 
 
 # 自定义分享模板

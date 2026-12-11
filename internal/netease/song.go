@@ -39,6 +39,20 @@ func resolveResponseCode(code float64, response []byte) _struct.ResCode {
 	return _struct.CheckCode(businessCode)
 }
 
+// FetchSongChorus returns the provider-defined chorus interval of a song.
+func FetchSongChorus(songID int64) (structs.SongChorus, _struct.ResCode) {
+	svc := service.SongChorusService{Id: strconv.FormatInt(songID, 10)}
+	rawCode, response := svc.SongChorus()
+	if code := resolveResponseCode(rawCode, response); code != _struct.Success {
+		return structs.SongChorus{}, code
+	}
+	chorus, err := structs.ParseSongChorus(response)
+	if err != nil {
+		return structs.SongChorus{}, _struct.UnknownError
+	}
+	return chorus, _struct.Success
+}
+
 func extractPlaylistTrackIDs(response []byte) []int64 {
 	trackIDs := make([]int64, 0)
 	_, _ = jsonparser.ArrayEach(response, func(value []byte, _ jsonparser.ValueType, _ int, _ error) {
@@ -47,6 +61,12 @@ func extractPlaylistTrackIDs(response []byte) []int64 {
 		}
 	}, "playlist", "trackIds")
 	return trackIDs
+}
+
+// FetchSongsByIDs fetches song details for the given ids.
+func FetchSongsByIDs(ids []int64) ([]structs.Song, _struct.ResCode) {
+	code, songs := fetchSongsByIDs(ids)
+	return songs, code
 }
 
 func fetchSongsByIDs(ids []int64) (_struct.ResCode, []structs.Song) {
@@ -71,16 +91,16 @@ func fetchSongsByIDs(ids []int64) (_struct.ResCode, []structs.Song) {
 	return _struct.Success, songs
 }
 
-func FetchSongsOfPlaylist(playlistId int64, getAll bool) (codeType _struct.ResCode, songs []structs.Song) {
+func FetchSongsOfPlaylist(playlistID int64, getAll bool) (codeType _struct.ResCode, songs []structs.Song) {
 	var (
 		code     float64
 		response []byte
 	)
 	if !getAll {
-		playlistDetail := service.PlaylistDetailService{Id: strconv.FormatInt(playlistId, 10), S: "0"} // 最近S个收藏者，设为0
+		playlistDetail := service.PlaylistDetailService{Id: strconv.FormatInt(playlistID, 10), S: "0"} // 最近S个收藏者，设为0
 		code, response = playlistDetail.PlaylistDetail()
 	} else {
-		allTrack := service.PlaylistTrackAllService{Id: strconv.FormatInt(playlistId, 10), S: "0"} // 最近S个收藏者，设为0
+		allTrack := service.PlaylistTrackAllService{Id: strconv.FormatInt(playlistID, 10), S: "0"} // 最近S个收藏者，设为0
 		code, response = allTrack.AllTracks()
 	}
 	if codeType = resolveResponseCode(code, response); codeType != _struct.Success {
@@ -98,13 +118,13 @@ func FetchSongsOfPlaylist(playlistId int64, getAll bool) (codeType _struct.ResCo
 	return
 }
 
-func FetchLikeSongs(userId int64, getAll bool) (playlist []structs.Song, err error) {
+func FetchLikeSongs(userID int64, getAll bool) (playlist []structs.Song, err error) {
 	var (
 		codeType  _struct.ResCode
 		playlists []structs.Playlist
 		songs     []structs.Song
 	)
-	codeType, playlists, _ = FetchUserPlaylists(userId, 1, 0)
+	codeType, playlists, _ = FetchUserPlaylists(userID, 1, 0)
 	if codeType != _struct.Success {
 		err = NetworkErr
 		return

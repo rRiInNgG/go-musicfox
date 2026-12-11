@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/anhoder/foxful-cli/model"
-
 	"github.com/anhoder/foxful-cli/symbol"
 )
 
@@ -76,6 +75,9 @@ const (
 	MsgOperationCacheCleared     model.MessageID = "operation.cache.cleared"
 	MsgOperationCacheClearFailed model.MessageID = "operation.cache.clear_failed"
 
+	MsgIntelligenceEmpty  model.MessageID = "intelligence.empty"
+	MsgIntelligenceFailed model.MessageID = "intelligence.failed"
+
 	MsgMenuCurrentPlaylist    model.MessageID = "menu.current_playlist"
 	MsgMenuSimilarSongs       model.MessageID = "menu.similar_songs"
 	MsgMenuMyPlaylists        model.MessageID = "menu.my_playlists"
@@ -113,6 +115,7 @@ const (
 	MsgCommentCopySuccess      model.MessageID = "comment.copy.success"
 	MsgCommentCopyFailed       model.MessageID = "comment.copy.failed"
 	MsgCommentNeedLogin        model.MessageID = "comment.error.need_login"
+	MsgPlaybackLikeNeedLogin   model.MessageID = "playback.like.need_login"
 	MsgCommentTooManyRequests  model.MessageID = "comment.error.too_many_requests"
 	MsgCommentNetworkError     model.MessageID = "comment.error.network"
 	MsgCommentOperationFailed  model.MessageID = "comment.error.operation_failed"
@@ -151,6 +154,99 @@ const (
 	MsgStylePreferenceNeedLogin model.MessageID = "style.preference.need_login"
 	MsgStyleRecommendHint       model.MessageID = "style.recommend.hint"
 	MsgStylePreferenceHint      model.MessageID = "style.preference.hint"
+
+	MsgRankEmpty      model.MessageID = "rank.empty"
+	MsgRankLoadFailed model.MessageID = "rank.load_failed"
+
+	MsgSymbolCheckTitle      model.MessageID = "symbol.check.title"
+	MsgSymbolCheckStart      model.MessageID = "symbol.check.start"
+	MsgSymbolCheckIntro      model.MessageID = "symbol.check.intro"
+	MsgSymbolCheckPreset     model.MessageID = "symbol.check.preset"
+	MsgSymbolCheckUse        model.MessageID = "symbol.check.use"
+	MsgSymbolCheckClose      model.MessageID = "symbol.check.close"
+	MsgSymbolCheckSaved      model.MessageID = "symbol.check.saved"
+	MsgSymbolCheckSaveFailed model.MessageID = "symbol.check.save_failed"
+	MsgSymbolCheckSummary    model.MessageID = "symbol.check.summary"
+	MsgSymbolCheckHidden     model.MessageID = "symbol.check.hidden"
+	MsgSymbolCheckSpace      model.MessageID = "symbol.check.space"
+	MsgSymbolCheckGuide      model.MessageID = "symbol.check.guide"
+	MsgSymbolCheckSample     model.MessageID = "symbol.check.sample"
+	MsgSymbolCheckColumn     model.MessageID = "symbol.check.column"
+	MsgSymbolCheckCustom     model.MessageID = "symbol.check.custom"
+	MsgSymbolCheckDefault    model.MessageID = "symbol.check.default"
+	MsgSymbolCheckEntryHint  model.MessageID = "symbol.check.entry_hint"
+
+	MsgBroadcastLoadFailed      model.MessageID = "broadcast.load_failed"
+	MsgBroadcastEmpty           model.MessageID = "broadcast.empty"
+	MsgBroadcastLive            model.MessageID = "broadcast.live"
+	MsgBroadcastLiveUnavailable model.MessageID = "broadcast.live.unavailable"
+	MsgBroadcastLiveUnsupported model.MessageID = "broadcast.live.unsupported"
+	MsgBroadcastLiveExpired     model.MessageID = "broadcast.live.expired"
+	MsgBroadcastSubscribe       model.MessageID = "broadcast.subscribe"
+	MsgBroadcastUnsubscribe     model.MessageID = "broadcast.unsubscribe"
+	MsgBroadcastSubscribed      model.MessageID = "broadcast.subscribed"
+	MsgBroadcastNotSubscribed   model.MessageID = "broadcast.not_subscribed"
+	MsgBroadcastSubSuccess      model.MessageID = "broadcast.sub.success"
+	MsgBroadcastUnsubSuccess    model.MessageID = "broadcast.unsub.success"
+	MsgBroadcastSubFailed       model.MessageID = "broadcast.sub.failed"
+	MsgBroadcastNeedLogin       model.MessageID = "broadcast.need_login"
+	MsgDifmLoadFailed           model.MessageID = "difm.load_failed"
+	MsgDifmEmpty                model.MessageID = "difm.empty"
+	MsgVoicelistSearchFailed    model.MessageID = "voicelist.search_failed"
+	MsgVoicelistEmpty           model.MessageID = "voicelist.empty"
+	MsgPodcastLoadFailed        model.MessageID = "podcast.load_failed"
+	MsgPodcastEmpty             model.MessageID = "podcast.empty"
+
+	MsgLyricMarkTitle       model.MessageID = "lyric.mark.title"
+	MsgLyricMarkSuccess     model.MessageID = "lyric.mark.success"
+	MsgLyricMarkFailed      model.MessageID = "lyric.mark.failed"
+	MsgLyricMarkNoLyric     model.MessageID = "lyric.mark.no_lyric"
+	MsgLyricMarkNeedLogin   model.MessageID = "lyric.mark.need_login"
+	MsgLyricMarkUnsupported model.MessageID = "lyric.mark.unsupported"
+
+	MsgTogetherTitle            model.MessageID = "together.title"
+	MsgTogetherCreate           model.MessageID = "together.create"
+	MsgTogetherJoin             model.MessageID = "together.join"
+	MsgTogetherLeave            model.MessageID = "together.leave"
+	MsgTogetherCreateOK         model.MessageID = "together.create.success"
+	MsgTogetherCreateFailed     model.MessageID = "together.create.failed"
+	MsgTogetherJoinOK           model.MessageID = "together.join.success"
+	MsgTogetherJoinFailed       model.MessageID = "together.join.failed"
+	MsgTogetherLeaveOK          model.MessageID = "together.leave.success"
+	MsgTogetherLeaveFailed      model.MessageID = "together.leave.failed"
+	MsgTogetherNeedLogin        model.MessageID = "together.need_login"
+	MsgTogetherRoom             model.MessageID = "together.room"
+	MsgTogetherMembers          model.MessageID = "together.members"
+	MsgTogetherNoRoom           model.MessageID = "together.no_room"
+	MsgTogetherJoinPage         model.MessageID = "together.join.page"
+	MsgTogetherJoinHint         model.MessageID = "together.join.hint"
+	MsgTogetherInvalidInput     model.MessageID = "together.invalid_input"
+	MsgTogetherCopyLink         model.MessageID = "together.copy_link"
+	MsgTogetherCopyOK           model.MessageID = "together.copy.success"
+	MsgTogetherCopyFailed       model.MessageID = "together.copy.failed"
+	MsgTogetherCreateDouble     model.MessageID = "together.create.double"
+	MsgTogetherCreateMulti      model.MessageID = "together.create.multi"
+	MsgTogetherJoinClipboard    model.MessageID = "together.join.clipboard"
+	MsgTogetherClipboardEmpty   model.MessageID = "together.clipboard.empty"
+	MsgTogetherCurrentSong      model.MessageID = "together.current_song"
+	MsgTogetherRefresh          model.MessageID = "together.refresh"
+	MsgTogetherKindDouble       model.MessageID = "together.kind.double"
+	MsgTogetherKindMulti        model.MessageID = "together.kind.multi"
+	MsgTogetherPlaying          model.MessageID = "together.playing"
+	MsgTogetherPaused           model.MessageID = "together.paused"
+	MsgTogetherOnline           model.MessageID = "together.online"
+	MsgTogetherRoomUnavailable  model.MessageID = "together.room.unavailable"
+	MsgTogetherPlaybackLocked   model.MessageID = "together.playback.locked"
+	MsgTogetherPlaybackReadOnly model.MessageID = "together.playback.read_only"
+	MsgTogetherSkip             model.MessageID = "together.skip"
+	MsgTogetherSkipHint         model.MessageID = "together.skip.hint"
+	MsgTogetherSkipOK           model.MessageID = "together.skip.success"
+	MsgTogetherSkipFailed       model.MessageID = "together.skip.failed"
+	MsgTogetherQueue            model.MessageID = "together.queue"
+	MsgTogetherRecommend        model.MessageID = "together.recommend"
+	MsgTogetherRecommendHint    model.MessageID = "together.recommend.hint"
+	MsgTogetherRecommendOK      model.MessageID = "together.recommend.success"
+	MsgTogetherRecommendFailed  model.MessageID = "together.recommend.failed"
 )
 
 // zhMessages 覆盖 foxful-cli 内置组件（帮助提示、表格、文件选择器、表单、弹窗等）
@@ -231,6 +327,9 @@ var zhMessages = map[model.MessageID]string{
 	MsgOperationCacheCleared:     "缓存已清除",
 	MsgOperationCacheClearFailed: "清除缓存失败",
 
+	MsgIntelligenceEmpty:  "我喜欢的音乐为空，请先收藏歌曲再开启心动模式",
+	MsgIntelligenceFailed: "开启心动模式失败，请稍后重试",
+
 	MsgMenuCurrentPlaylist:    "当前播放列表",
 	MsgMenuSimilarSongs:       "相似歌曲",
 	MsgMenuMyPlaylists:        "我的歌单",
@@ -267,6 +366,7 @@ var zhMessages = map[model.MessageID]string{
 	MsgCommentCopySuccess:     "评论已复制",
 	MsgCommentCopyFailed:      "复制评论失败",
 	MsgCommentNeedLogin:       "请先登录后再操作",
+	MsgPlaybackLikeNeedLogin:  "请先登录后再收藏歌曲",
 	MsgCommentTooManyRequests: "操作过于频繁，请稍后再试",
 	MsgCommentNetworkError:    "网络异常，请稍后再试",
 	MsgCommentOperationFailed: "操作失败",
@@ -302,6 +402,99 @@ var zhMessages = map[model.MessageID]string{
 	MsgStylePreferenceFailed:    "曲风偏好保存失败",
 	MsgStylePreferenceNeedLogin: "请先登录后再设置曲风偏好",
 	MsgStyleRecommendHint:       "右键设置曲风",
+
+	MsgRankEmpty:      "暂无榜单内容",
+	MsgRankLoadFailed: "榜单加载失败，请重试",
+
+	MsgSymbolCheckTitle:      "Symbol 自检",
+	MsgSymbolCheckStart:      "进行自检",
+	MsgSymbolCheckIntro:      "请目视检查方框、缺字和错位；程序无法检测终端字体覆盖。",
+	MsgSymbolCheckPreset:     "当前字符集：%s",
+	MsgSymbolCheckUse:        "使用 %s",
+	MsgSymbolCheckClose:      "关闭",
+	MsgSymbolCheckSaved:      "已应用并保存 %s",
+	MsgSymbolCheckSaveFailed: "符号预设保存失败",
+	MsgSymbolCheckSummary:    "约束校验：%d 项通过 / %d 项异常；%d 项主题覆写",
+	MsgSymbolCheckHidden:     "隐藏",
+	MsgSymbolCheckSpace:      "空白",
+	MsgSymbolCheckGuide:      "图标异常可试 unicode；仍错位可试 ascii。下方按钮切换并保存，关闭不会修改字符集。",
+	MsgSymbolCheckSample:     "播放与网格参考（竖线应上下对齐）",
+	MsgSymbolCheckColumn:     "| 配置键 | 符号 | 列宽 | 来源 |",
+	MsgSymbolCheckCustom:     "主题覆写",
+	MsgSymbolCheckDefault:    "内置",
+	MsgSymbolCheckEntryHint:  "右键菜单底部可打开完整自检",
+
+	MsgBroadcastLoadFailed:      "广播加载失败",
+	MsgBroadcastEmpty:           "暂无广播",
+	MsgBroadcastLive:            "正在直播：%s",
+	MsgBroadcastLiveUnavailable: "该频道暂无直播流",
+	MsgBroadcastLiveUnsupported: "当前播放引擎不支持直播流，请切换到 mpv",
+	MsgBroadcastLiveExpired:     "直播流已失效，请重新选择频道",
+	MsgBroadcastSubscribe:       "订阅",
+	MsgBroadcastUnsubscribe:     "取消订阅",
+	MsgBroadcastSubscribed:      "已订阅",
+	MsgBroadcastNotSubscribed:   "未订阅",
+	MsgBroadcastSubSuccess:      "订阅成功",
+	MsgBroadcastUnsubSuccess:    "已取消订阅",
+	MsgBroadcastSubFailed:       "订阅操作失败",
+	MsgBroadcastNeedLogin:       "请先登录后再订阅",
+	MsgDifmLoadFailed:           "音乐电台加载失败",
+	MsgDifmEmpty:                "暂无音乐电台",
+	MsgVoicelistSearchFailed:    "播客搜索失败",
+	MsgVoicelistEmpty:           "未找到播客",
+	MsgPodcastLoadFailed:        "播客加载失败",
+	MsgPodcastEmpty:             "暂无播客",
+
+	MsgLyricMarkTitle:       "歌词摘录",
+	MsgLyricMarkSuccess:     "已添加到歌词本",
+	MsgLyricMarkFailed:      "歌词摘录失败",
+	MsgLyricMarkNoLyric:     "当前没有可摘录的歌词",
+	MsgLyricMarkNeedLogin:   "请先登录后再摘录歌词",
+	MsgLyricMarkUnsupported: "当前歌曲不支持歌词摘录",
+
+	MsgTogetherTitle:            "一起听",
+	MsgTogetherCreate:           "创建房间",
+	MsgTogetherJoin:             "加入房间",
+	MsgTogetherLeave:            "退出房间",
+	MsgTogetherCreateOK:         "房间已创建，分享房间号给好友",
+	MsgTogetherCreateFailed:     "创建一起听房间失败",
+	MsgTogetherJoinOK:           "已加入一起听房间",
+	MsgTogetherJoinFailed:       "加入一起听房间失败",
+	MsgTogetherLeaveOK:          "已退出一起听",
+	MsgTogetherLeaveFailed:      "退出一起听房间失败",
+	MsgTogetherNeedLogin:        "请先登录后再使用一起听",
+	MsgTogetherRoom:             "房间：%s",
+	MsgTogetherMembers:          "成员：%s",
+	MsgTogetherNoRoom:           "当前未加入一起听",
+	MsgTogetherJoinPage:         "加入一起听",
+	MsgTogetherJoinHint:         "粘贴分享链接，或输入：roomId inviterId [multi]",
+	MsgTogetherInvalidInput:     "分享链接或房间信息格式错误",
+	MsgTogetherCopyLink:         "复制邀请链接",
+	MsgTogetherCopyOK:           "邀请链接已复制",
+	MsgTogetherCopyFailed:       "复制邀请链接失败",
+	MsgTogetherCreateDouble:     "创建双人房",
+	MsgTogetherCreateMulti:      "创建多人房",
+	MsgTogetherJoinClipboard:    "从剪贴板加入",
+	MsgTogetherClipboardEmpty:   "剪贴板中没有邀请链接",
+	MsgTogetherCurrentSong:      "当前歌曲",
+	MsgTogetherRefresh:          "刷新房间信息",
+	MsgTogetherKindDouble:       "双人房",
+	MsgTogetherKindMulti:        "多人房",
+	MsgTogetherPlaying:          "播放中",
+	MsgTogetherPaused:           "已暂停",
+	MsgTogetherOnline:           "%d 人在线",
+	MsgTogetherRoomUnavailable:  "一起听已失效或房间已满，请让好友重新邀请",
+	MsgTogetherPlaybackLocked:   "多人房间正在同步播放，退出房间后可控制播放",
+	MsgTogetherPlaybackReadOnly: "房间同步·只读",
+	MsgTogetherSkip:             "想切歌",
+	MsgTogetherSkipHint:         "向房间请求切歌，不直接切换本地播放",
+	MsgTogetherSkipOK:           "已提交想切歌请求",
+	MsgTogetherSkipFailed:       "想切歌请求失败",
+	MsgTogetherQueue:            "房间待播歌曲",
+	MsgTogetherRecommend:        "推歌到房间",
+	MsgTogetherRecommendHint:    "搜索歌曲后，从歌曲操作菜单推歌",
+	MsgTogetherRecommendOK:      "已推歌到房间",
+	MsgTogetherRecommendFailed:  "推歌失败",
 }
 
 // Resolve interface symbols at lookup time, not when the catalog is registered.

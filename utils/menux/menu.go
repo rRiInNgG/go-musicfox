@@ -1,8 +1,10 @@
+// Package menux builds menu items from API models.
 package menux
 
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/anhoder/foxful-cli/model"
 
@@ -14,11 +16,13 @@ import (
 func GetViewFromSongs(songs []ds.Song) []model.MenuItem {
 	var menus []model.MenuItem
 	for _, song := range songs {
-		var artists []string
-		for _, artist := range song.Artists {
-			artists = append(artists, artist.Name)
+		subtitle := ""
+		if song.DjRadioEpisodeId != 0 && song.PublishTime > 0 {
+			subtitle = time.UnixMilli(song.PublishTime).In(time.Local).Format("2006-01-02")
+		} else {
+			subtitle = song.ArtistName()
 		}
-		menus = append(menus, model.MenuItem{Title: _struct.ReplaceSpecialStr(song.Name), Subtitle: _struct.ReplaceSpecialStr(strings.Join(artists, ","))})
+		menus = append(menus, model.MenuItem{Title: _struct.ReplaceSpecialStr(song.Name), Subtitle: _struct.ReplaceSpecialStr(subtitle)})
 	}
 
 	return menus
@@ -90,5 +94,49 @@ func GetViewFromDjCate(categories []ds.DjCategory) []model.MenuItem {
 		menus = append(menus, model.MenuItem{Title: _struct.ReplaceSpecialStr(category.Name)})
 	}
 
+	return menus
+}
+
+// GetViewFromBroadcastChannels 广播频道列表获取View
+func GetViewFromBroadcastChannels(channels []ds.BroadcastChannel) []model.MenuItem {
+	menus := make([]model.MenuItem, 0, len(channels))
+	for _, channel := range channels {
+		menus = append(menus, model.MenuItem{
+			Title:    _struct.ReplaceSpecialStr(channel.Name),
+			Subtitle: _struct.ReplaceSpecialStr(channel.RegionName),
+		})
+	}
+	return menus
+}
+
+// GetViewFromDifmChannels 音乐电台频道列表获取View
+func GetViewFromDifmChannels(channels []ds.DifmChannel) []model.MenuItem {
+	menus := make([]model.MenuItem, 0, len(channels))
+	for _, channel := range channels {
+		subtitle := channel.StyleChineseName
+		if subtitle == "" {
+			subtitle = channel.StyleName
+		}
+		menus = append(menus, model.MenuItem{
+			Title:    _struct.ReplaceSpecialStr(channel.Name),
+			Subtitle: _struct.ReplaceSpecialStr(subtitle),
+		})
+	}
+	return menus
+}
+
+// GetViewFromVoicelists 播客列表获取View
+func GetViewFromVoicelists(voicelists []ds.Voicelist) []model.MenuItem {
+	menus := make([]model.MenuItem, 0, len(voicelists))
+	for _, voicelist := range voicelists {
+		subtitle := voicelist.Creator
+		if subtitle == "" {
+			subtitle = voicelist.Category
+		}
+		menus = append(menus, model.MenuItem{
+			Title:    _struct.ReplaceSpecialStr(voicelist.Name),
+			Subtitle: _struct.ReplaceSpecialStr(subtitle),
+		})
+	}
 	return menus
 }

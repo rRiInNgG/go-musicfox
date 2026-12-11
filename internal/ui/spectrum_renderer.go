@@ -12,12 +12,12 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	foxfulStyle "github.com/anhoder/foxful-cli/style"
+	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/anhoder/foxful-cli/util"
 	"github.com/lucasb-eyer/go-colorful"
 
-	"github.com/anhoder/foxful-cli/symbol"
-
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	coreplayback "github.com/go-musicfox/go-musicfox/internal/playback"
 	"github.com/go-musicfox/go-musicfox/internal/player"
 )
 
@@ -178,9 +178,8 @@ func (l spectrumLayout) lines() int {
 // SpectrumRenderer draws an animated, height-responsive PCM spectrum.
 type SpectrumRenderer struct {
 	provider             player.SpectrumProvider
-	progressLastWidth    float64
-	progressRamp         []color.Color
-	progressStyleGen     uint64 // style.StyleGeneration() at last ramp build
+	rawFrame             player.RawSampleFrame
+	ramps                map[int]spectrumRampEntry // ramps keyed by width; the progress bar and spectrum render at different widths
 	progressDimLastWidth float64
 	progressDimRamp      []color.Color
 	progressDimStyleGen  uint64
@@ -210,9 +209,14 @@ type SpectrumRenderer struct {
 	resolvedRowRamps                       [][]color.Color
 
 	// horizontalColor cache: per-row color of the horizontal gradient.
-	horizColorsCacheH   int
-	horizColorsCacheGen uint64
-	horizColors         []color.Color
+	horizColorsCacheH        int
+	horizColorsCacheGen      uint64
+	horizColors              []color.Color
+	paletteStart, paletteEnd color.Color
+
+	// renderBuf is reused across frames so per-cell SGR output does not
+	// regrow a builder on every spectrum frame; the returned string is a copy.
+	renderBuf []byte
 }
 
 func NewSpectrumRenderer(state *Player) *SpectrumRenderer {
@@ -310,13 +314,15 @@ func (r *SpectrumRenderer) render(frame player.SpectrumFrame, width, height int)
 		}
 		return r.renderDot(frame, width, height)
 	case SpectrumStyleOscilloscope:
-		rawFrame := r.provider.RawSamples()
+		r.rawFrame = r.provider.RawSamples(r.rawFrame)
+		rawFrame := r.rawFrame
 		if configs.AppConfig.Main.Visualizer.OscilloscopeMode == "block" {
 			return r.renderOscilloscopeBlock(rawFrame, width, height)
 		}
 		return r.renderOscilloscopeBraille(rawFrame, width, height)
 	case SpectrumStyleVectorscope:
-		rawFrame := r.provider.RawSamples()
+		r.rawFrame = r.provider.RawSamples(r.rawFrame)
+		rawFrame := r.rawFrame
 		if configs.AppConfig.Main.Visualizer.VectorscopeMode == "block" {
 			return r.renderVectorscopeBlock(rawFrame, width, height)
 		}
@@ -519,8 +525,7 @@ func (r *SpectrumRenderer) renderBrailleGridDual(gridL, gridR [][]byte, width, h
 	bg := spectrumAppBg()
 	emptyCell := spectrumEmptyGlyph(symbol.Get(symbol.Empty), bg)
 	brailleBase, density := brailleCharacters()
-	var builder strings.Builder
-	builder.Grow((width + 1) * height)
+	buf := r.renderBuf[:0]
 	// cellBuf is reused across cells so filled cells do not allocate per cell.
 	var cellBuf []byte
 	for row := 0; row < height; row++ {
@@ -535,7 +540,7 @@ func (r *SpectrumRenderer) renderBrailleGridDual(gridL, gridR [][]byte, width, h
 			dotsR := gridR[row][col]
 			dots := dotsL | dotsR
 			if dots == 0 {
-				builder.WriteString(emptyCell)
+				buf = append(buf, emptyCell...)
 				continue
 			}
 			c := rowRamp[col*2]
@@ -549,11 +554,12 @@ func (r *SpectrumRenderer) renderBrailleGridDual(gridL, gridR [][]byte, width, h
 			cellBuf = appendSGRFgBg(cellBuf[:0], c, bg)
 			cellBuf = utf8.AppendRune(cellBuf, brailleCell(dots, brailleBase, density))
 			cellBuf = append(cellBuf, sgrReset...)
-			builder.Write(cellBuf)
+			buf = append(buf, cellBuf...)
 		}
-		builder.WriteByte('\n')
+		buf = append(buf, '\n')
 	}
-	return builder.String()
+	r.renderBuf = buf
+	return string(buf)
 }
 
 // vertBrailleRamps returns per-row ramps blending the horizontal gradient
@@ -642,8 +648,7 @@ func (r *SpectrumRenderer) renderBrailleGridMono(grid [][]byte, width, height in
 	bg := spectrumAppBg()
 	emptyCell := spectrumEmptyGlyph(symbol.Get(symbol.Empty), bg)
 	brailleBase, density := brailleCharacters()
-	var builder strings.Builder
-	builder.Grow((width + 1) * height)
+	buf := r.renderBuf[:0]
 	var cellBuf []byte
 	for row := 0; row < height; row++ {
 		rowRamp := ramp
@@ -653,18 +658,19 @@ func (r *SpectrumRenderer) renderBrailleGridMono(grid [][]byte, width, height in
 		for col := 0; col < width; col++ {
 			dots := grid[row][col]
 			if dots == 0 {
-				builder.WriteString(emptyCell)
+				buf = append(buf, emptyCell...)
 				continue
 			}
 			c := rowRamp[col*2]
 			cellBuf = appendSGRFgBg(cellBuf[:0], c, bg)
 			cellBuf = utf8.AppendRune(cellBuf, brailleCell(dots, brailleBase, density))
 			cellBuf = append(cellBuf, sgrReset...)
-			builder.Write(cellBuf)
+			buf = append(buf, cellBuf...)
 		}
-		builder.WriteByte('\n')
+		buf = append(buf, '\n')
 	}
-	return builder.String()
+	r.renderBuf = buf
+	return string(buf)
 }
 
 // vertBlockRamps / vertBlockRampsDim reuse the same vertical gradient logic.
@@ -732,8 +738,8 @@ func (r *SpectrumRenderer) renderBlockDual(fullChar, halfChar, emptyChar string,
 		}
 		for col := 0; col < width; col++ {
 			v := grid[row][col]
-			switch {
-			case v == 3:
+			switch v {
+			case 3:
 				c := rowRampDim[col*2]
 				if len(r.phaseMask) > 0 && hasR && col < len(r.phaseMask) {
 					c = blendPhaseColor(c, r.phaseMask[col])
@@ -742,12 +748,12 @@ func (r *SpectrumRenderer) renderBlockDual(fullChar, halfChar, emptyChar string,
 				cellBuf = append(cellBuf, fullChar...)
 				cellBuf = append(cellBuf, sgrReset...)
 				builder.Write(cellBuf)
-			case v == 2:
+			case 2:
 				cellBuf = appendSGRFgBg(cellBuf[:0], rowRamp[col*2], bg)
 				cellBuf = append(cellBuf, fullChar...)
 				cellBuf = append(cellBuf, sgrReset...)
 				builder.Write(cellBuf)
-			case v == 1:
+			case 1:
 				c := rowRampDim[col*2]
 				if len(r.phaseMask) > 0 && hasR && col < len(r.phaseMask) {
 					c = blendPhaseColor(c, r.phaseMask[col])
@@ -1317,19 +1323,33 @@ func hasSignal(frame player.SpectrumFrame) bool {
 	return false
 }
 
+type spectrumRampEntry struct {
+	gen    uint64
+	colors []color.Color
+}
+
 func (r *SpectrumRenderer) ramp(width int) []color.Color {
 	// The ramp depends on theme colors; the style generation invalidates the
-	// cache on theme switches so stale colors are never replayed.
+	// cache on theme switches so stale colors are never replayed. Widths are
+	// cached separately: the progress bar and the spectrum render at different
+	// widths, and a single-slot cache made both miss on every frame.
 	gen := foxfulStyle.StyleGeneration()
-	if r.progressLastWidth == float64(width) && r.progressStyleGen == gen && len(r.progressRamp) > 0 {
-		return r.progressRamp
+	if entry, ok := r.ramps[width]; ok && entry.gen == gen && len(entry.colors) > 0 {
+		return entry.colors
 	}
 	// TODO: Use theme visualizer color config via configs.AppColorConfig.ResolveVisualizerColors() when integrated
 	start, end := model.GetProgressColor()
-	r.progressRamp = util.MakeRamp(start, end, float64(width*2))
-	r.progressLastWidth = float64(width)
-	r.progressStyleGen = gen
-	return r.progressRamp
+	var colors []color.Color
+	if r.paletteStart != nil {
+		colors = coreplayback.Ramp(r.paletteStart, r.paletteEnd, width*2)
+	} else {
+		colors = util.MakeRamp(start, end, float64(width*2))
+	}
+	if r.ramps == nil {
+		r.ramps = make(map[int]spectrumRampEntry, 4)
+	}
+	r.ramps[width] = spectrumRampEntry{gen: gen, colors: colors}
+	return colors
 }
 
 func (r *SpectrumRenderer) rowRamps(width, height int, enabled bool) [][]color.Color {
@@ -1350,6 +1370,10 @@ func (r *SpectrumRenderer) rowRamps(width, height int, enabled bool) [][]color.C
 	vertStart, vertEnd := util.GetRandomRgbColor(true)
 	cStart, _ := colorful.Hex(vertStart)
 	cEnd, _ := colorful.Hex(vertEnd)
+	if r.paletteStart != nil {
+		cStart, _ = colorful.MakeColor(r.paletteStart)
+		cEnd, _ = colorful.MakeColor(r.paletteEnd)
+	}
 
 	r.vertRowRamps = make([][]color.Color, height)
 	for row := 0; row < height; row++ {
@@ -1428,6 +1452,10 @@ func (r *SpectrumRenderer) ensureHorizontalColors(height int) {
 	start, end := model.GetProgressColor()
 	cStart, _ := colorful.Hex(start)
 	cEnd, _ := colorful.Hex(end)
+	if r.paletteStart != nil {
+		cStart, _ = colorful.MakeColor(r.paletteStart)
+		cEnd, _ = colorful.MakeColor(r.paletteEnd)
+	}
 	colors := make([]color.Color, max(height, 1))
 	for row := range colors {
 		t := float64(row) / float64(max(height-1, 1))
@@ -1636,4 +1664,15 @@ func blendPhaseColor(c color.Color, correlation float64) color.Color {
 	s = clamp(s+0.15*blend, 0, 1)
 	l = clamp(l-0.1*blend, 0, 1)
 	return colorful.Hsl(h, s, l)
+}
+
+// setPalette keeps color overrides local to this renderer and invalidates dependent ramps.
+func (r *SpectrumRenderer) setPalette(start, end color.Color) {
+	if coreplayback.SameColor(r.paletteStart, start) && coreplayback.SameColor(r.paletteEnd, end) {
+		return
+	}
+	r.paletteStart, r.paletteEnd = start, end
+	r.ramps = nil
+	r.progressDimLastWidth, r.vertLastWidth = -1, -1
+	r.vertRampCacheW, r.resolvedRampCacheW, r.horizColorsCacheH = -1, -1, -1
 }

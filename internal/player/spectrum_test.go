@@ -36,6 +36,9 @@ func TestPCMAnalyzerDetectsSineWave(t *testing.T) {
 			if distance := abs(peakBand - expectedBand); distance > 2 {
 				t.Fatalf("peak band = %d, want near %d", peakBand, expectedBand)
 			}
+			if frame.Stereo {
+				t.Fatal("mono source reported a separate right channel")
+			}
 			return
 		}
 		select {
@@ -134,6 +137,9 @@ func TestPCMAnalyzerStereoSeparatesChannels(t *testing.T) {
 			if abs(peakR-expectedR) > 2 {
 				t.Fatalf("R peak band = %d, want near %d", peakR, expectedR)
 			}
+			if !frame.Stereo {
+				t.Fatal("separate left and right channels did not set the stereo flag")
+			}
 			return
 		}
 		select {
@@ -176,8 +182,9 @@ func TestPCMAnalyzerRawRingConcurrentReadWriteNoRace(t *testing.T) {
 		}
 	}()
 
+	var frame RawSampleFrame
 	for i := 0; i < 2000; i++ {
-		frame := analyzer.RawSamples()
+		frame = analyzer.RawSamples(frame)
 		if frame.Count > len(frame.SamplesL) {
 			t.Fatalf("RawSamples returned count %d > buffer %d", frame.Count, len(frame.SamplesL))
 		}
@@ -199,8 +206,9 @@ func TestPCMAnalyzerRawRingResetConcurrent(t *testing.T) {
 			consumer(44100, []float32{0.1, 0.2, 0.3}, nil)
 		}
 	}()
+	var frame RawSampleFrame
 	for i := 0; i < 200; i++ {
-		_ = analyzer.RawSamples()
+		frame = analyzer.RawSamples(frame)
 	}
 	<-done
 }

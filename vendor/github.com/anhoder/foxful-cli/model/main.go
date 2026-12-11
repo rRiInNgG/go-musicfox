@@ -18,6 +18,7 @@ import (
 	"github.com/anhoder/foxful-cli/util"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"github.com/anhoder/foxful-cli/symbol"
 )
@@ -88,6 +89,10 @@ type Main struct {
 	// 对 29 行未变化的行重复 lipgloss 组装。
 	menuLineCache map[int]menuLineViewCacheEntry
 
+	titleScrollPhase   int64
+	titleScrollPending bool
+	titleScrolling     bool
+
 	// lastViewAt 记录 Main.View 最近一次执行时间，用于把鼠标 hover 引发的
 	// 渲染合并到 tick 帧率（hover 状态即时更新，渲染 ≤33ms 延迟由 tick 兜底）。
 	lastViewAt time.Time
@@ -122,6 +127,53 @@ type tabState struct {
 }
 
 type tickMainMsg struct{}
+
+type menuTitleTickMsg struct{ main *Main }
+
+func (m *Main) nextTitleTick() tea.Cmd {
+	if m.titleScrollPending {
+		return nil
+	}
+	m.titleScrollPending = true
+	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg {
+		return menuTitleTickMsg{main: m}
+	})
+}
+
+// scrollCycleSeparator marks the wrap point so the end and the beginning of a
+// repeating title or subtitle are distinguishable. It keeps a plain gap when
+// the active symbol preset hides the separator.
+func scrollCycleSeparator() string {
+	if separator := symbol.Get(symbol.Separator); separator != "" {
+		return "  " + separator + "  "
+	}
+	return "   "
+}
+
+// scrollingTitle advances whole grapheme clusters within a fixed cell budget.
+func (m *Main) scrollingTitle(title string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(title) <= width {
+		return title
+	}
+	m.titleScrolling = true
+	cycle := title + scrollCycleSeparator()
+	clusters := uniseg.NewGraphemes(cycle)
+	count := 0
+	for clusters.Next() {
+		count++
+	}
+	step := m.titleScrollPhase % int64(count)
+	clusters.Reset()
+	start := 0
+	for i := int64(0); i <= step && clusters.Next(); i++ {
+		start, _ = clusters.Positions()
+	}
+	visible := ansi.Truncate(cycle[start:]+cycle[:start], width, "")
+	return visible + strings.Repeat(" ", max(0, width-ansi.StringWidth(visible)))
+}
 
 // enterMenuDeferred holds the state for a deferred submenu entry.
 // Instead of executing BeforeEnterMenuHook synchronously (which blocks the
@@ -269,7 +321,7 @@ func (m *Main) computeTitleStartRow() int {
 	return titleStartRow
 }
 
-func (m *Main) Update(msg tea.Msg, a *App) (Page, tea.Cmd) {
+func (m *Main) Update(msg tea.Msg, a *App) (page Page, cmd tea.Cmd) {
 	// Deliver every message to registered components after primary handling.
 	// Components read from the original tea.Msg and mutate their own state.
 	defer m.updateComponents(msg, a)
@@ -623,7 +675,15 @@ func (m *Main) View(a *App) string {
 	} else {
 		content = body
 	}
-	return renderAppBackground(content, w, ss.AppBackground, a.appBackgroundExclusion)
+	content = renderAppBackground(content, w, ss.AppBackground, a.appBackgroundExclusion)
+	if !a.HasPopup() {
+		for _, component := range m.components {
+			if overlay, ok := component.(OverlayComponent); ok {
+				content = overlay.Overlay(content, a, m)
+			}
+		}
+	}
+	return content
 }
 
 // renderAppBackground fills the frame with the app background. Rewritten to
@@ -1060,7 +1120,7 @@ func (m *Main) backButtonIcon() string {
 	ss := style.CurrentStyleSet()
 	st := ss.BackButton
 	if m.hoveredBackButton {
-		st = ss.BackButtonHover
+		st = ss.BackButtonHover.Underline(true)
 	}
 	// Paint the icon cell explicitly: its foreground SGR resets any background
 	// inherited from the enclosing row, which would leave a transparent cell
@@ -1176,9 +1236,9 @@ func (m *Main) forceEntryLength(item *MenuItem, targetLength int) string {
 	minSubtitleWidth := 5
 	if titleWidth >= targetLength-minSubtitleWidth {
 		title := item.Title
-		// Truncate overlong titles to avoid lipgloss wrapping to a second line.
+		// Keep overlong titles on one line while revealing their full text.
 		if titleWidth > targetLength {
-			title = truncateVisualWidth(title, targetLength)
+			title = m.scrollingTitle(title, targetLength)
 		}
 		return lipgloss.NewStyle().
 			Width(targetLength).
@@ -1196,8 +1256,8 @@ func (m *Main) forceEntryLength(item *MenuItem, targetLength int) string {
 	// Case 3:
 	// Enough space for main title. Need to scroll subtitle.
 	subtitleSpace := targetLength - titleWidth - 1
-	// Need 2 extra spaces for visual separation between end of subtitle and beginning.
-	r := []rune(item.Subtitle + "  ")
+	// Mark where the subtitle wraps back to its beginning.
+	r := []rune(item.Subtitle + scrollCycleSeparator())
 	s := make([]rune, 0, subtitleSpace)
 	indexStart := 0
 	if m.options.Ticker != nil {
@@ -1425,6 +1485,7 @@ type menuItemViewCacheEntry struct {
 	dualColumn    bool
 	styleGen      uint64
 	scrollPhase   int64
+	titlePhase    int64
 	view          string
 	width         int
 }
@@ -1456,7 +1517,8 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 			e.selected == isSelected && e.hovered == isHovered &&
 			e.windowWidth == windowWidth && e.maxIndexWidth == maxIndexWidth &&
 			e.dualColumn == m.isDualColumn &&
-			e.styleGen == style.StyleGeneration() && e.scrollPhase == scrollPhase {
+			e.styleGen == style.StyleGeneration() && e.scrollPhase == scrollPhase &&
+			e.titlePhase == m.titleScrollPhase {
 			return e.view, e.width
 		}
 	}
@@ -1466,9 +1528,9 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 	titleStyle := ss.MenuItem
 	switch {
 	case isHovered && isSelected:
-		titleStyle = ss.SelectedItemHover
+		titleStyle = ss.SelectedItemHover.Underline(false)
 	case isHovered:
-		titleStyle = ss.MenuItemHover
+		titleStyle = ss.MenuItemHover.Underline(false)
 	case isSelected:
 		titleStyle = ss.SelectedItem
 	}
@@ -1531,7 +1593,12 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 
 	var tmp string
 	if menuTitleLen > contentMaxLen {
-		truncated := truncateVisualWidth(menuTitle, contentMaxLen)
+		prefixWidth := menuTitleLen - lipgloss.Width(m.menuList[index].Title)
+		if !isSelected {
+			prefixWidth--
+		}
+		prefix := truncateVisualWidth(menuTitle, min(prefixWidth, contentMaxLen))
+		truncated := prefix + m.scrollingTitle(m.menuList[index].Title, contentMaxLen-lipgloss.Width(prefix))
 		menuName = renderTitlePart(truncated)
 		// truncateVisualWidth may stop before a wide (CJK/full-width) rune,
 		// leaving the item 1 cell short of contentMaxLen. Pad the gap so the
@@ -1544,7 +1611,7 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 		if subWidth == 0 {
 			menuName = renderTitlePart(menuTitle)
 		} else {
-			r := []rune(m.menuList[index].Subtitle + "   ")
+			r := []rune(m.menuList[index].Subtitle + scrollCycleSeparator())
 			s := make([]rune, 0, subWidth)
 			indexStart := 0
 			if m.options.Ticker != nil {
@@ -1598,6 +1665,7 @@ func (m *Main) menuItemView(a *App, index int) (string, int) {
 			dualColumn:    m.isDualColumn,
 			styleGen:      style.StyleGeneration(),
 			scrollPhase:   scrollPhase,
+			titlePhase:    m.titleScrollPhase,
 			view:          view,
 			width:         itemMaxLen,
 		}
@@ -1619,6 +1687,7 @@ type menuLineViewCacheEntry struct {
 	dualColumn                   bool
 	styleGen                     uint64
 	scrollPhase                  int64
+	titlePhase                   int64
 	view                         string
 }
 
@@ -1654,7 +1723,8 @@ func (m *Main) menuLineView(a *App, line int) string {
 				e.leftTitle == leftItem.Title && e.leftSubtitle == leftItem.Subtitle &&
 				e.leftSelected == m.isSelected(index) && e.leftHovered == (!m.inSearching && index == m.hoveredMenuItemIdx) &&
 				e.windowWidth == a.WindowWidth() && e.menuStartColumn == m.menuStartColumn &&
-				e.dualColumn == m.isDualColumn && e.styleGen == gen && e.scrollPhase == scrollPhase
+				e.dualColumn == m.isDualColumn && e.styleGen == gen && e.scrollPhase == scrollPhase &&
+				e.titlePhase == m.titleScrollPhase
 			if keyMatch && rightItem == nil {
 				return e.view
 			}
@@ -1716,6 +1786,7 @@ func (m *Main) menuLineView(a *App, line int) string {
 		dualColumn:      m.isDualColumn,
 		styleGen:        style.StyleGeneration(),
 		view:            row,
+		titlePhase:      m.titleScrollPhase,
 	}
 	if m.isDualColumn && index+1 < len(m.menuList) {
 		entry.rightIndex = index + 1
@@ -2892,9 +2963,17 @@ func (m *Main) mouseMotionHandle(mouse tea.Mouse, a *App) (Page, tea.Cmd) {
 	oldTabHover := m.hoveredTabIdx
 	oldPointerActive := m.hoverPointerActive
 	oldBackButtonHover := m.hoveredBackButton
+	componentHoverChanged := false
+	if statusBar, ok := m.statusBar.(*DefaultStatusBar); ok {
+		x, y := mouse.X, mouse.Y
+		if m.inSearching {
+			x, y = -1, -1
+		}
+		componentHoverChanged = statusBar.updateComponentHover(x, y, a, m)
+	}
 
 	if m.inSearching {
-		stateChanged := false
+		stateChanged := componentHoverChanged
 		if oldBreadcrumbHover != -1 {
 			m.hoveredBreadcrumbIdx = -1
 			stateChanged = true
@@ -2962,7 +3041,7 @@ func (m *Main) mouseMotionHandle(mouse tea.Mouse, a *App) (Page, tea.Cmd) {
 
 	// Compute commands for state changes
 	var cmds []tea.Cmd
-	if m.hoveredBreadcrumbIdx != oldBreadcrumbHover || m.hoveredMenuItemIdx != oldMenuItemHover || m.hoveredBackButton != oldBackButtonHover || m.hoveredTabIdx != oldTabHover {
+	if componentHoverChanged || m.hoveredBreadcrumbIdx != oldBreadcrumbHover || m.hoveredMenuItemIdx != oldMenuItemHover || m.hoveredBackButton != oldBackButtonHover || m.hoveredTabIdx != oldTabHover {
 		// Hover rendering is merged into the frame-rate render cycle: a mouse
 		// sweep changes the hovered row every frame, and rendering the full
 		// view per change drives CPU to a single core. State updates are
@@ -3009,13 +3088,19 @@ const hoverRenderInterval = 50 * time.Millisecond
 // top status bar is actually rendered on their page.
 func (m *Main) UpdateBreadcrumbHover(x, y int, a *App) (changed bool, over bool) {
 	old := m.hoveredBreadcrumbIdx
+	if statusBar, ok := m.statusBar.(*DefaultStatusBar); ok {
+		changed = statusBar.updateComponentHover(x, y, a, m)
+	}
 	segIdx, _, ok := m.breadcrumbSegmentAt(x, y, a)
 	if ok {
 		m.hoveredBreadcrumbIdx = segIdx
 	} else {
 		m.hoveredBreadcrumbIdx = -1
 	}
-	return m.hoveredBreadcrumbIdx != old, ok
+	if statusBar, isDefault := m.statusBar.(*DefaultStatusBar); isDefault {
+		over = statusBar.isOverComponent(x, y, a, m)
+	}
+	return changed || m.hoveredBreadcrumbIdx != old, ok || over
 }
 
 // HandleBreadcrumbClick is the exported entry point for custom pages to
@@ -3024,6 +3109,14 @@ func (m *Main) UpdateBreadcrumbHover(x, y int, a *App) (changed bool, over bool)
 // hit.
 func (m *Main) HandleBreadcrumbClick(x, y int, a *App) Page {
 	return m.handleBreadcrumbClick(x, y, a)
+}
+
+// HandleStatusBarClick dispatches component clicks for custom pages rendering the bar.
+func (m *Main) HandleStatusBarClick(mouse tea.Mouse, a *App) (tea.Cmd, bool) {
+	if statusBar, ok := m.statusBar.(*DefaultStatusBar); ok {
+		return statusBar.handleComponentClick(mouse, a, m)
+	}
+	return nil, false
 }
 
 func (m *Main) handleBreadcrumbClick(x, y int, a *App) Page {
