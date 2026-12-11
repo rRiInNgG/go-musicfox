@@ -474,12 +474,12 @@ func TestCommentContentLayoutCentersFixedWidth(t *testing.T) {
 		t.Errorf("80-col layout = (%d,%d), want (0,80)", startX, width)
 	}
 	_, _ = app.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
-	if startX, width := commentContentLayout(app); startX != 20 || width != 100 {
-		t.Errorf("140-col layout = (%d,%d), want (20,100)", startX, width)
+	if startX, width := commentContentLayout(app); startX != 17 || width != 105 {
+		t.Errorf("140-col layout = (%d,%d), want (17,105)", startX, width)
 	}
 	_, _ = app.Update(tea.WindowSizeMsg{Width: 200, Height: 30})
-	if startX, width := commentContentLayout(app); startX != 50 || width != 100 {
-		t.Errorf("200-col layout = (%d,%d), want (50,100)", startX, width)
+	if startX, width := commentContentLayout(app); startX != 30 || width != 140 {
+		t.Errorf("200-col layout = (%d,%d), want (30,140)", startX, width)
 	}
 }
 
@@ -760,11 +760,11 @@ func TestCommentPagesRespondToResize(t *testing.T) {
 		t.Errorf("list lines = %d, want 40", lines)
 	}
 	startX, width := commentContentLayout(app)
-	if startX != 20 || width != 100 {
-		t.Errorf("layout = (%d,%d), want (20,100)", startX, width)
+	if startX != 17 || width != 105 {
+		t.Errorf("layout = (%d,%d), want (17,105)", startX, width)
 	}
-	if listPage.listWidth != 100 {
-		t.Errorf("listWidth = %d, want 100", listPage.listWidth)
+	if listPage.listWidth != 105 {
+		t.Errorf("listWidth = %d, want 105", listPage.listWidth)
 	}
 	if want := commentTitleTargetRow(1); listPage.backBtnRowY != want {
 		t.Errorf("back button row = %d, want %d", listPage.backBtnRowY, want)
@@ -785,8 +785,8 @@ func TestCommentPagesRespondToResize(t *testing.T) {
 	_ = input.View(app)
 	_, _ = input.Update(resize, app)
 	_ = input.View(app)
-	if input.inputStartX != 20 || input.inputEndX != 119 {
-		t.Errorf("input bounds = (%d,%d), want (20,119)", input.inputStartX, input.inputEndX)
+	if input.inputStartX != 17 || input.inputEndX != 121 {
+		t.Errorf("input bounds = (%d,%d), want (17,121)", input.inputStartX, input.inputEndX)
 	}
 	if lines := strings.Count(input.View(app), "\n") + 1; lines != 40 {
 		t.Errorf("input lines = %d, want 40", lines)

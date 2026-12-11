@@ -176,8 +176,8 @@ func TestCommentDetailPageTexts(t *testing.T) {
 	if !strings.Contains(rawHeader, "\x1b[4") {
 		t.Errorf("headerText should be underlined: %q", rawHeader)
 	}
-	if !strings.Contains(rawHeader, "58;") {
-		t.Errorf("headerText should set an explicit uniform underline color: %q", rawHeader)
+	if strings.Contains(rawHeader, "58;") {
+		t.Errorf("headerText must not emit SGR 58 (underline color): terminals without support parse its components as a background and paint the row: %q", rawHeader)
 	}
 	header := ansi.Strip(rawHeader)
 	if !strings.HasPrefix(header, "阿明") {

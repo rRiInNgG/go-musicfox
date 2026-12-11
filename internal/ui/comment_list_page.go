@@ -29,13 +29,16 @@ const (
 	commentOneLineLimit  = 60
 	commentPreviewLines  = 6
 
-	commentContentMaxWidth = 100
+	commentContentMinWidth = 100
+	commentContentMaxWidth = 140
 )
 
-// commentContentLayout 返回评论页固定阅读列的起始列与宽度（超宽终端居中）。
+// commentContentLayout 返回评论页居中阅读列的起始列与宽度。
+// 阅读列以 100 列为下限，随窗口按 3/4 增长，最宽 140 列，
+// 避免超宽终端两侧留白过大，同时限制单行长度。
 func commentContentLayout(a *model.App) (startX, width int) {
 	windowWidth := max(1, a.WindowWidth())
-	width = min(windowWidth, commentContentMaxWidth)
+	width = min(windowWidth, min(commentContentMaxWidth, max(commentContentMinWidth, windowWidth*3/4)))
 	startX = max(0, (windowWidth-width)/2)
 	return
 }
@@ -1341,22 +1344,16 @@ func commentHeaderText(c structs.Comment, width int, ss style.StyleSet) string {
 	leftWidth := lipgloss.Width(author) + lipgloss.Width(metaText)
 	spaces := max(0, avail-leftWidth-rightWidth)
 
-	underlineColor := ss.Muted.GetForeground()
-	if _, noColor := underlineColor.(lipgloss.NoColor); noColor {
-		underlineColor = nil
-	}
+	// SGR 58 (underline color) is not implemented by every terminal; terminals
+	// that lack it keep parsing its "58;2;r;g;b" parameters as plain SGR codes,
+	// where the "102" component becomes a bright green background that floods
+	// the row. Use plain underlines so each run falls back to its own
+	// foreground color.
 	authorStyle := themePrimaryStyle().Underline(true)
 	metaStyle := ss.Subtitle.Underline(true)
-	gapStyle := lipgloss.NewStyle().Underline(true)
+	gapStyle := ss.Muted.Underline(true)
 	rightStyle := ss.Muted.Underline(true)
 	heartStyle := ss.Error.Underline(true)
-	if underlineColor != nil {
-		authorStyle = authorStyle.UnderlineColor(underlineColor)
-		metaStyle = metaStyle.UnderlineColor(underlineColor)
-		gapStyle = gapStyle.UnderlineColor(underlineColor)
-		rightStyle = rightStyle.UnderlineColor(underlineColor)
-		heartStyle = heartStyle.UnderlineColor(underlineColor)
-	}
 
 	return authorStyle.Render(author) +
 		metaStyle.Render(metaText) +
