@@ -2,7 +2,7 @@
 
 ## 位置与继承
 
-在当前主题 `.toml` 文件中定义符号，不放在主 `config.toml` 中。主配置的 `[theme].symbolPreset` 选择 `nerd-font`（默认）、`unicode` 或 `ascii`。
+在当前主题 `.toml` 文件中定义符号，不放在主 `config.toml` 中。主配置的 `[theme].symbolPreset` 选择 `unicode`（默认）、`nerd-font` 或 `ascii`。
 
 ```toml
 name = "My Theme"

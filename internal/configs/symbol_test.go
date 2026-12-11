@@ -18,7 +18,7 @@ func TestSymbolPresetConfig(t *testing.T) {
 		value string
 		want  symbol.Preset
 	}{
-		{"default", "", symbol.NerdFont},
+		{"default", "", symbol.Unicode},
 		{"unicode", "Unicode", symbol.Unicode},
 		{"nerd font", "Nerd Font", symbol.NerdFont},
 		{"nerd-font", "nerd-font", symbol.NerdFont},

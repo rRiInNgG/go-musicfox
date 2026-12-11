@@ -463,13 +463,13 @@ DLNA 引擎允许你将音乐投送到兼容 DLNA 的设备（如智能电视、
 
 ```toml
 [theme]
-symbolPreset = "nerd-font"
+symbolPreset = "unicode"
 ```
 
 | 配置值 | 字体要求 | 展示方式 |
 | --- | --- | --- |
-| `unicode` | 支持常用 Unicode 的等宽字体 | 单色文本符号，操作图标统一单列，不混用彩色 emoji |
-| `nerd-font`（默认） | Nerd Font v3 等宽字体 | 原有 Material Design 图标与 Powerline 圆角分隔符 |
+| `unicode`（默认） | 支持常用 Unicode 的等宽字体 | 单色文本符号，操作图标统一单列，不混用彩色 emoji |
+| `nerd-font` | Nerd Font v3 等宽字体 | 原有 Material Design 图标与 Powerline 圆角分隔符 |
 | `ascii` | 普通等宽字体 | 使用 `*`、`+`、`-`、`v` 等基础符号，操作图标统一单列，不使用英文缩写 |
 
 符号集控制 musicfox 与 foxful-cli 自身的菜单操作、播放状态、收藏、返回、状态栏、
