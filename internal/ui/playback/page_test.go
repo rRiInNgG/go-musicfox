@@ -11,13 +11,13 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/lyric"
 	"github.com/go-musicfox/go-musicfox/internal/player"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
@@ -90,8 +90,8 @@ func newPlaybackPageTest(t *testing.T) (*model.App, *Page, *playbackPageTestStat
 		CellSize:    func() (int, int) { return cellWidth, cellHeight },
 		SetCellSize: func(w, h int) { cellWidth, cellHeight = w, h },
 	}, app.MustMain())
-	p.deps.RenderLyrics = func(count int, passedMs int64) []string {
-		return p.stageLyricLines(count)
+	p.deps.RenderLyrics = func(count int, passedMs int64) ([]string, []time.Duration) {
+		return p.stageLyricLines(count), append([]time.Duration(nil), p.lyricTargets...)
 	}
 	return app, p, state
 }
@@ -100,8 +100,11 @@ func loadPlaybackLyrics(t *testing.T, p *Page, data structs.LRCData) {
 	t.Helper()
 	svc := lyric.NewService(playbackPageLyricFetcher{data: data}, true, 0, false)
 	svc.EnableYRC(true)
-	if err := svc.SetSong(context.Background(), p.state.CurSong()); err != nil {
-		t.Fatal(err)
+	song := p.state.CurSong()
+	loadID := svc.BeginSong(song.Id)
+	loaded, err := svc.SetSong(context.Background(), song, loadID)
+	if err != nil || !loaded {
+		t.Fatalf("SetSong() = loaded %v, error %v", loaded, err)
 	}
 	svc.UpdatePosition(p.state.PassedTime())
 	p.lyrics.lyricService = svc

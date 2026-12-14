@@ -8,9 +8,9 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/symbol"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
@@ -35,6 +35,20 @@ func pageButton(text string, focused bool) string {
 
 func themeButtonHoverView(text string, navigate bool) string {
 	return style.CurrentStyleSet().Button.Underline(navigate).Render(text)
+}
+
+// lyricPlayButtonView keeps the lyric affordance in its idle state until the
+// pointer reaches the button itself; a locked playback session disables it.
+func (p *Page) lyricPlayButtonView(icon string) string {
+	ss := style.CurrentStyleSet()
+	switch {
+	case p.playbackLocked():
+		return ss.Muted.Render(icon)
+	case p.lyricButtonHovered:
+		return themeButtonHoverView(icon, false)
+	default:
+		return pageButton(icon, false)
+	}
 }
 
 // likeButton shares the transport's idle and active styles; only a liked heart

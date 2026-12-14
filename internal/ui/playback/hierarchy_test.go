@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 )
 
 func TestPlaybackPageGroupsStatusAboveCenteredSongAndLyrics(t *testing.T) {
@@ -72,7 +72,7 @@ func TestPlaybackPageHiddenStatusUsesFullContentArea(t *testing.T) {
 	}
 }
 
-func TestPlaybackPageCentersStageAboveBottomControls(t *testing.T) {
+func TestPlaybackPageBiasesStageTowardBottomControls(t *testing.T) {
 	for _, withCover := range []bool{false, true} {
 		for _, withSpectrum := range []bool{false, true} {
 			a, p, _, cover := newPlaybackCoverTest(t)
@@ -127,8 +127,8 @@ func TestPlaybackPageCentersStageAboveBottomControls(t *testing.T) {
 					bodyBottom = max(bodyBottom, cover.row-1+cover.rows+2)
 					stageBottom = max(stageBottom, bodyBottom)
 				}
-				if gap := controlsRow - 1 - stageBottom; absInt(stageTop-gap) > 1 {
-					t.Fatalf("cover=%t spectrum=%t size=%v: unbalanced stage margins: top=%d bottom=%d", withCover, withSpectrum, size, stageTop, gap)
+				if gap := controlsRow - 1 - stageBottom; stageTop+gap > 4 && gap >= stageTop {
+					t.Fatalf("cover=%t spectrum=%t size=%v: stage not biased toward controls: top=%d gap=%d", withCover, withSpectrum, size, stageTop, gap)
 				}
 				if spectrumTop >= 0 && spectrumTop-bodyBottom > 1 {
 					t.Fatalf("spectrum separated from song and cover by %d rows", spectrumTop-bodyBottom)

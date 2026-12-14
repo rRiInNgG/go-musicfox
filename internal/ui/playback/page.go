@@ -10,7 +10,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/anhoder/foxful-cli/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -21,6 +20,7 @@ import (
 	playback "github.com/go-musicfox/go-musicfox/internal/playback"
 	"github.com/go-musicfox/go-musicfox/internal/player"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 	"github.com/go-musicfox/go-musicfox/internal/ui/chapterbar"
 )
@@ -54,34 +54,40 @@ type playbackProgressHoverExpiredMsg struct {
 
 // Page displays live player state independently of the menu layout.
 type Page struct {
-	back           model.Page
-	state          State
-	lyrics         *lyricRenderState
-	cover          Cover
-	tickPending    bool
-	generation     uint64
-	deps           Dependencies
-	buttonFocused  bool
-	buttonHovered  bool
-	buttonX        int
-	buttonY        int
-	buttonWidth    int
-	palette        playbackPalette
-	energy         playback.Energy
-	trail          playback.SpectralTrail
-	pulses         playback.PulseState
-	frame          player.SpectrumFrame
-	frameValid     bool
-	controlButtons [5]playbackControlButton
-	controlKeys    map[string]keybindings.OperateType
-	controlFocus   int
-	controlHover   int
-	controlFlashes [5]bool
-	flashTokens    [5]uint64
-	activitySeen   [4]uint64
-	observedState  types.State
-	observedSong   int64
-	lyricScroll    playbackLyricScroll
+	back               model.Page
+	state              State
+	lyrics             *lyricRenderState
+	cover              Cover
+	tickPending        bool
+	generation         uint64
+	deps               Dependencies
+	buttonFocused      bool
+	buttonHovered      bool
+	shiftHeld          bool
+	buttonX            int
+	buttonY            int
+	buttonWidth        int
+	palette            playbackPalette
+	energy             playback.Energy
+	trail              playback.SpectralTrail
+	pulses             playback.PulseState
+	frame              player.SpectrumFrame
+	frameValid         bool
+	controlButtons     [7]playbackControlButton
+	controlKeys        map[string]keybindings.OperateType
+	controlFocus       int
+	controlHover       int
+	controlFlashes     [7]bool
+	flashTokens        [7]uint64
+	activitySeen       [7]uint64
+	observedState      types.State
+	observedSong       int64
+	lyricScroll        playbackLyricScroll
+	lyricHoverRow      int
+	lyricButtonHovered bool
+	lyricHoverSong     int64
+	lyricTargets       []time.Duration
+	lyricRows          []playbackLyricRow
 
 	// Per-frame memoization: PassedTime crosses cgo on the osx engine and is
 	// read several times per render.
@@ -98,6 +104,18 @@ type Page struct {
 	progressWidth      int
 	progressHeight     int
 	progressChapters   []structs.PodcastChapter
+}
+
+// playbackLyricRow records the last rendered hit region of one lyric row.
+// The button span is only present while the row shows its play affordance.
+type playbackLyricRow struct {
+	row         int
+	y           int
+	textX       int
+	textWidth   int
+	buttonX     int
+	buttonWidth int
+	target      time.Duration
 }
 
 // playbackProgressCache keeps the rendered progress bar until its visible
@@ -146,9 +164,10 @@ type Dependencies struct {
 	Spectrum       player.SpectrumProvider
 	Cover          Cover
 	Visualizer     Visualizer
-	RenderLyrics   func(count int, passedMs int64) []string
+	RenderLyrics   func(count int, passedMs int64) ([]string, []time.Duration)
 	Control        func(keybindings.OperateType)
 	Seek           func(offset, width int) bool
+	SeekLyric      func(time.Duration) bool
 	Chapters       func(structs.Song) []structs.PodcastChapter
 	SeekChapter    func(time.Duration) bool
 	Liked          func(songID int64) bool
@@ -184,6 +203,7 @@ func New(deps Dependencies, back model.Page) *Page {
 		controlFocus:  controlClose,
 		controlHover:  -1,
 		progressHover: -1,
+		lyricHoverRow: -1,
 	}
 	if deps.Activity != nil {
 		p.activitySeen = deps.Activity.Snapshot()
@@ -231,6 +251,7 @@ func (p *Page) Update(msg tea.Msg, a *model.App) (page model.Page, cmd tea.Cmd) 
 	case playbackPaletteMsg:
 		p.applyPalette(msg)
 	case tea.KeyPressMsg:
+		p.shiftHeld = msg.Mod.Contains(tea.ModShift)
 		key := msg.String()
 		if key != "esc" && key != "q" && key != "Q" && key != "ctrl+c" {
 			if handled, cmd := p.controlKey(msg); handled {
@@ -262,8 +283,12 @@ func (p *Page) Update(msg tea.Msg, a *model.App) (page model.Page, cmd tea.Cmd) 
 			}
 		}
 	case tea.MouseMotionMsg:
+		p.shiftHeld = msg.Mod.Contains(tea.ModShift)
 		p.controlHover = p.controlAt(msg.X, msg.Y)
 		p.buttonHovered = p.controlHover == controlClose
+		row, onButton := p.lyricHoverAt(msg.X, msg.Y)
+		lyricChanged := row != p.lyricHoverRow || onButton != p.lyricButtonHovered
+		p.lyricHoverRow, p.lyricButtonHovered = row, onButton
 		previousProgressHover := p.progressHover
 		p.progressHover = -1
 		if p.progressAt(msg.X, msg.Y) {
@@ -273,10 +298,14 @@ func (p *Page) Update(msg tea.Msg, a *model.App) (page model.Page, cmd tea.Cmd) 
 			p.progressGeneration++
 		}
 		pointer := "default"
-		if p.controlHover >= 0 || p.progressHover >= 0 && !p.playbackLocked() && (p.deps.Seek != nil || p.deps.SeekChapter != nil) {
+		if p.controlHover >= 0 || p.lyricHoverRow >= 0 ||
+			p.progressHover >= 0 && !p.playbackLocked() && (p.deps.Seek != nil || p.deps.SeekChapter != nil) {
 			pointer = "pointer"
 		}
 		cmds := []tea.Cmd{a.SetMousePointer(pointer)}
+		if lyricChanged {
+			cmds = append(cmds, a.RerenderCmd(true))
+		}
 		if expire := p.progressHoverExpireCmd(); expire != nil {
 			cmds = append(cmds, expire)
 		}
@@ -293,15 +322,27 @@ func (p *Page) Update(msg tea.Msg, a *model.App) (page model.Page, cmd tea.Cmd) 
 			delta = 1
 		}
 		if delta != 0 {
+			p.clearLyricHover()
 			return p, tea.Batch(p.scrollLyrics(delta, time.Now()), p.nextTick(), p.syncPalette())
 		}
 	case playbackLyricResumeMsg:
 		if msg.page == p && msg.deadline.Equal(p.lyricScroll.until) {
 			p.lyricScroll = playbackLyricScroll{}
+			p.clearLyricHover()
 		}
 	case tea.MouseClickMsg:
+		p.shiftHeld = msg.Mod.Contains(tea.ModShift)
 		if index := p.controlAt(msg.X, msg.Y); msg.Button == tea.MouseLeft && index >= 0 {
 			return p.activateControl(index, a)
+		}
+		if msg.Button == tea.MouseLeft {
+			if target, ok := p.lyricButtonTargetAt(msg.X, msg.Y); ok {
+				if p.deps.SeekLyric != nil && !p.playbackLocked() && p.deps.SeekLyric(target) {
+					p.lyricScroll = playbackLyricScroll{}
+					return p, tea.Batch(p.nextTick(), p.syncPalette())
+				}
+				return p, nil
+			}
 		}
 		if msg.Button == tea.MouseLeft && p.progressAt(msg.X, msg.Y) && !p.playbackLocked() {
 			offset := msg.X - p.progressBar.x
@@ -321,7 +362,8 @@ func (p *Page) Update(msg tea.Msg, a *model.App) (page model.Page, cmd tea.Cmd) 
 	case tea.WindowSizeMsg:
 		p.buttonWidth = 0
 		p.buttonHovered = false
-		p.controlButtons = [5]playbackControlButton{}
+		p.clearLyricHover()
+		p.controlButtons = [7]playbackControlButton{}
 		p.controlHover = -1
 		p.progressBar = playbackProgressRegion{y: -1}
 		p.progressHover = -1
@@ -441,12 +483,16 @@ func (p *Page) View(a *model.App) string {
 		p.framePassedValid = false
 	}()
 	p.buttonWidth = 0
-	p.controlButtons = [5]playbackControlButton{}
+	p.controlButtons = [7]playbackControlButton{}
 	previousProgress := p.progressBar
 	p.progressChapters = nil
 	p.progressBar = playbackProgressRegion{y: -1}
 	if p.state != nil && p.lyricScroll.songID != p.state.CurSong().Id {
 		p.lyricScroll = playbackLyricScroll{}
+	}
+	if p.state != nil && p.lyricHoverSong != p.state.CurSong().Id {
+		p.lyricHoverSong = p.state.CurSong().Id
+		p.clearLyricHover()
 	}
 	if width <= 0 || height <= 0 {
 		p.progressHover = -1
@@ -536,9 +582,9 @@ func (p *Page) View(a *model.App) string {
 	if coverRows == 0 && p.cover != nil {
 		p.cover.HideIfVisible()
 	}
-	textWidth := contentWidth
+	lyricRegionWidth := contentWidth
 	if coverCols > 0 {
-		textWidth -= coverCols + 4
+		lyricRegionWidth -= coverCols + 4
 	}
 	if p.state == nil {
 		if contentHeight-footerHeight > 0 {
@@ -630,7 +676,6 @@ func (p *Page) View(a *model.App) string {
 		stageEnd = len(lines)
 		if remaining > 0 && (controlBar != "" || progressRows > 0) {
 			lines = append(lines, "")
-			remaining--
 		}
 		if controlBar != "" {
 			controlsLine = len(lines)
@@ -659,10 +704,18 @@ func (p *Page) View(a *model.App) string {
 	}
 	footerRows := len(lines) - stageEnd
 	footerTop := height - footerRows
-	bodyTop := max(0, (footerTop-stageEnd)/2)
+	// Sit just below true center: keep slightly less than half of the spare rows
+	// below the stage so it clears the top without hugging the buttons.
+	spareRows := max(0, footerTop-stageEnd)
+	bodyGap := min(spareRows, max(1, spareRows*9/20))
+	bodyTop := spareRows - bodyGap
 	bodyTextOffset := max(0, (bodyEnd-bodyContentEnd)/2)
 	coverTop := bodyTop + (bodyEnd-coverRows)/2
 	p.buttonY = -1
+	p.lyricRows = p.lyricRows[:0]
+	if lyricStart < 0 {
+		p.clearLyricHover()
+	}
 	for row := range height {
 		line := ""
 		i := -1
@@ -675,40 +728,74 @@ func (p *Page) View(a *model.App) string {
 		} else if row >= footerTop && row < height {
 			i = stageEnd + row - footerTop
 		}
+		lyricRow := -1
+		lineTarget := time.Duration(-1)
+		buttonWidth := 0
 		if i >= 0 && i < len(lines) {
 			lineWidth := contentWidth
 			if i < bodyEnd && coverCols > 0 {
-				lineWidth = textWidth
+				lineWidth = lyricRegionWidth
 			}
 			if countdownLine >= 0 && i == countdownLine && lineWidth > 2*(ansi.StringWidth(p.lyrics.countdown)+1)+2 {
 				lineWidth -= 2 * (ansi.StringWidth(p.lyrics.countdown) + 1)
 			}
 			line = playbackLineReplacer.Replace(lines[i])
-			lyricRow := i - lyricStart
-			if lyricStart >= 0 && lyricRow >= 0 && (lyricRow == p.lyrics.scrollRows[0] || lyricRow == p.lyrics.scrollRows[1]) {
-				line = lyric.ScrollLine(line, lineWidth, p.lyrics.scrollNowMs, p.lyrics.scrollStartMs, p.lyrics.scrollEndMs)
-			} else {
-				line = ansi.Truncate(line, lineWidth, "")
+			lyricRow = i - lyricStart
+			if lyricRow >= 0 && lyricRow < len(p.lyricTargets) && lyricRow < p.lyrics.lyricLines {
+				lineTarget = p.lyricTargets[lyricRow]
 			}
+			buttonText := ""
+			if lineTarget >= 0 && lyricRow == p.lyricHoverRow && strings.TrimSpace(ansi.Strip(line)) != "" {
+				if icon := symbol.Get(symbol.Play); icon != "" {
+					buttonText = " " + p.lyricPlayButtonView(icon)
+					buttonWidth = ansi.StringWidth(buttonText)
+					if buttonWidth >= lineWidth {
+						buttonText, buttonWidth = "", 0
+					}
+				}
+			}
+			renderWidth := lineWidth - buttonWidth
+			if lyricStart >= 0 && lyricRow >= 0 && (lyricRow == p.lyrics.scrollRows[0] || lyricRow == p.lyrics.scrollRows[1]) {
+				line = lyric.ScrollLine(line, renderWidth, p.lyrics.scrollNowMs, p.lyrics.scrollStartMs, p.lyrics.scrollEndMs)
+			} else {
+				line = ansi.Truncate(line, renderWidth, "")
+			}
+			if buttonWidth > 0 && ansi.StringWidth(ansi.Strip(line)) == 0 {
+				buttonText, buttonWidth = "", 0
+			}
+			line += buttonText
 			if i == controlsLine {
 				p.buttonY = row
 			}
 		}
 		lineWidth := ansi.StringWidth(line)
-		left := max(0, (width-lineWidth)/2)
+		textCells := lineWidth - buttonWidth
+		left := max(0, (width-textCells)/2)
 		if row >= bodyTop && row < bodyTop+bodyEnd && coverCols > 0 {
-			left = groupLeft + coverCols + 4 + (textWidth-lineWidth)/2
+			left = groupLeft + coverCols + 4 + (lyricRegionWidth-textCells)/2
 		}
 		lyricLeft := 0
 		if coverCols > 0 {
 			lyricLeft = groupLeft + coverCols + 4
 		}
+		prefixWidth := 0
 		if countdownLine >= 0 && i == countdownLine && left-lyricLeft >= ansi.StringWidth(p.lyrics.countdown)+1 {
 			prefix := p.lyrics.countdown + " "
-			prefixWidth := ansi.StringWidth(prefix)
+			prefixWidth = ansi.StringWidth(prefix)
 			left -= prefixWidth
 			line = prefix + line
 			lineWidth += prefixWidth
+		}
+		if lineTarget >= 0 && lyricRow >= 0 && textCells > 0 && strings.TrimSpace(ansi.Strip(line)) != "" {
+			p.lyricRows = append(p.lyricRows, playbackLyricRow{
+				row:         lyricRow,
+				y:           row,
+				textX:       left + prefixWidth,
+				textWidth:   textCells,
+				buttonX:     left + prefixWidth + textCells,
+				buttonWidth: buttonWidth,
+				target:      lineTarget,
+			})
 		}
 		if i == progressLine && progressLine >= 0 && p.progressBar.width > 0 {
 			p.progressBar.x, p.progressBar.y = left, row
@@ -794,6 +881,43 @@ func playbackMetadataText(key symbol.Key, text string) string {
 	return text
 }
 
+// clearLyricHover forgets the current lyric row so a stale highlight or
+// button cannot survive scrolling, resizing, or a song change.
+func (p *Page) clearLyricHover() {
+	p.lyricHoverRow = -1
+	p.lyricButtonHovered = false
+	p.lyricRows = p.lyricRows[:0]
+}
+
+// lyricHoverAt reports the lyric row under the pointer and whether the
+// pointer is on that row's play button. Only rendered text participates, so
+// padding and blank lines never reveal the affordance.
+func (p *Page) lyricHoverAt(x, y int) (int, bool) {
+	for _, row := range p.lyricRows {
+		if row.y != y || row.target < 0 || row.textWidth <= 0 {
+			continue
+		}
+		if row.buttonWidth > 0 && x >= row.buttonX && x < row.buttonX+row.buttonWidth {
+			return row.row, true
+		}
+		if x >= row.textX && x < row.textX+row.textWidth {
+			return row.row, false
+		}
+	}
+	return -1, false
+}
+
+// lyricButtonTargetAt resolves a click on the play affordance of the last
+// rendered frame.
+func (p *Page) lyricButtonTargetAt(x, y int) (time.Duration, bool) {
+	for _, row := range p.lyricRows {
+		if row.y == y && row.buttonWidth > 0 && x >= row.buttonX && x < row.buttonX+row.buttonWidth {
+			return row.target, true
+		}
+	}
+	return 0, false
+}
+
 func (p *Page) lyricLines(count int) []string {
 	r := p.lyrics
 	r.lyricLines = count
@@ -803,7 +927,7 @@ func (p *Page) lyricLines(count int) []string {
 		if configs.AppConfig.Main.PlaybackPage.LyricStage || p.hasCoverPalette() || !p.lyricScroll.until.IsZero() {
 			return p.stageLyricLines(count)
 		}
-		return p.deps.RenderLyrics(count, p.passedTime().Milliseconds())
+		return p.renderLegacyLyrics(count)
 	}
 	state := r.lyricService.State()
 	if state.ShowTranslation || configs.AppConfig.Main.PlaybackPage.LyricStage || p.hasCoverPalette() || !p.lyricScroll.until.IsZero() {
@@ -823,7 +947,48 @@ func (p *Page) lyricLines(count int) []string {
 		p.setLyricScrollTiming(state, index, yrc)
 		r.scrollRows[0] = (count - 1) / 2
 	}
-	return p.deps.RenderLyrics(count, p.passedTime().Milliseconds())
+	return p.renderLegacyLyrics(count)
+}
+
+// renderLegacyLyrics adopts the shared renderer rows and their seek targets.
+func (p *Page) renderLegacyLyrics(count int) []string {
+	lines, targets := p.deps.RenderLyrics(count, p.passedTime().Milliseconds())
+	if !p.seekVisible() {
+		p.lyricTargets = p.lyricTargets[:0]
+		return lines
+	}
+	p.resizeLyricTargets(len(targets))
+	copy(p.lyricTargets, targets)
+	return lines
+}
+
+// resizeLyricTargets prepares one seek target per viewport row. -1 means the
+// row is not a seekable lyric line.
+func (p *Page) resizeLyricTargets(count int) []time.Duration {
+	if count <= 0 {
+		p.lyricTargets = p.lyricTargets[:0]
+		return p.lyricTargets
+	}
+	if cap(p.lyricTargets) < count {
+		p.lyricTargets = make([]time.Duration, count)
+	} else {
+		p.lyricTargets = p.lyricTargets[:count]
+	}
+	for i := range p.lyricTargets {
+		p.lyricTargets[i] = -1
+	}
+	return p.lyricTargets
+}
+
+func (p *Page) setLyricTarget(row int, startMs, offsetMs int64) {
+	if row < 0 || row >= len(p.lyricTargets) || !p.seekVisible() {
+		return
+	}
+	target := startMs - offsetMs
+	if target < 0 {
+		target = 0
+	}
+	p.lyricTargets[row] = time.Duration(target) * time.Millisecond
 }
 
 func (p *Page) setLyricScrollTiming(state lyric.State, index int, yrc bool) {
