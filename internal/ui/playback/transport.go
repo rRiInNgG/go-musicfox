@@ -9,11 +9,11 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/keybindings"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
@@ -24,7 +24,9 @@ const controlButtonGap = 5
 const (
 	controlLike = iota
 	controlPrevious
+	controlSeekBackward
 	controlToggle
+	controlSeekForward
 	controlNext
 	controlClose
 )
@@ -45,7 +47,7 @@ func (p *Page) controlKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		return true, p.toggleLike()
 	case keybindings.OpPlayOrToggle, keybindings.OpToggle,
 		keybindings.OpPrevious, keybindings.OpNext,
-		keybindings.OpSeekBackward5s, keybindings.OpSeekBackward1s,
+		keybindings.OpSeekBackward5s, keybindings.OpSeekBackward1s, keybindings.OpSeekBackward10s,
 		keybindings.OpSeekForward5s, keybindings.OpSeekForward10s,
 		keybindings.OpVolumeDown, keybindings.OpVolumeUp, keybindings.OpSwitchPlayMode:
 		p.performPlaybackControl(op)
@@ -104,8 +106,34 @@ func (p *Page) activateControl(index int, a *model.App) (model.Page, tea.Cmd) {
 	case controlLike:
 		return p, tea.Batch(p.nextTick(), p.syncPalette(), p.toggleLike())
 	}
-	ops := [3]keybindings.OperateType{keybindings.OpPrevious, keybindings.OpToggle, keybindings.OpNext}
-	p.performPlaybackControl(ops[index-controlPrevious])
+	var op keybindings.OperateType
+	switch index {
+	case controlSeekBackward, controlSeekForward:
+		if !p.seekVisible() {
+			return p, nil
+		}
+	}
+	switch index {
+	case controlSeekBackward:
+		op = keybindings.OpSeekBackward5s
+		if p.shiftHeld {
+			op = keybindings.OpSeekBackward10s
+		}
+	case controlPrevious:
+		op = keybindings.OpPrevious
+	case controlToggle:
+		op = keybindings.OpToggle
+	case controlSeekForward:
+		op = keybindings.OpSeekForward5s
+		if p.shiftHeld {
+			op = keybindings.OpSeekForward10s
+		}
+	case controlNext:
+		op = keybindings.OpNext
+	default:
+		return p, nil
+	}
+	p.performPlaybackControl(op)
 	return p, tea.Batch(p.nextTick(), p.syncPalette())
 }
 
@@ -157,6 +185,16 @@ func (p *Page) playbackLocked() bool {
 	return p.deps.PlaybackLocked != nil && p.deps.PlaybackLocked()
 }
 
+// seekVisible reports whether the current song has a seekable timeline. Live
+// streams and songs without a known duration have no target to move to.
+func (p *Page) seekVisible() bool {
+	if p.state == nil {
+		return false
+	}
+	song := p.state.CurSong()
+	return song.Id != 0 && song.Duration >= time.Second
+}
+
 func (p *Page) progressAt(x, y int) bool {
 	b := p.progressBar
 	if p.state == nil || !configs.AppConfig.Main.PlaybackPage.ShowProgress || b.width <= 0 || b.y < 0 || y != b.y || x < b.x || x >= b.x+b.width {
@@ -172,15 +210,22 @@ func (p *Page) progressAt(x, y int) bool {
 }
 
 func (p *Page) controlsView(width int) string {
-	p.controlButtons = [5]playbackControlButton{}
-	icons := [5]symbol.Key{symbol.Favorite, symbol.Previous, symbol.Pause, symbol.Next, symbol.Close}
+	p.controlButtons = [7]playbackControlButton{}
+	icons := [7]symbol.Key{symbol.Favorite, symbol.Previous, symbol.SeekBackward, symbol.Pause, symbol.SeekForward, symbol.Next, symbol.Close}
 	if p.state != nil && p.state.State() != types.Playing {
 		icons[controlToggle] = symbol.Play
 	}
+	if p.shiftHeld {
+		icons[controlSeekBackward] = symbol.SeekBackwardLong
+		icons[controlSeekForward] = symbol.SeekForwardLong
+	}
 	liked := p.liked()
-	buttons := [5]string{}
+	buttons := [7]string{}
 	for i, key := range icons {
 		if i == controlLike && !p.likeVisible() {
+			continue
+		}
+		if (i == controlSeekBackward || i == controlSeekForward) && !p.seekVisible() {
 			continue
 		}
 		label := symbol.Get(key)
@@ -238,7 +283,7 @@ func (p *Page) statusLine() string {
 	return state + mode + lipgloss.NewStyle().Foreground(configs.SafeGetForeground(colors.PlaybarArtist, configs.PlaybarArtistColor)).Render(" · ") + volume
 }
 
-func joinControlIcons(buttons [5]string) string {
+func joinControlIcons(buttons [7]string) string {
 	var builder strings.Builder
 	for _, button := range buttons {
 		if button == "" {

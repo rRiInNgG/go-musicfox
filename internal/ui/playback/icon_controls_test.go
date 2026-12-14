@@ -5,10 +5,10 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/go-musicfox/go-musicfox/internal/keybindings"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 )
 
@@ -25,7 +25,7 @@ func TestPlaybackIconControlsAcrossPresets(t *testing.T) {
 			p.deps.Liked = func(int64) bool { return liked }
 			p.deps.ToggleLike = func(int64) tea.Cmd { return func() tea.Msg { liked = !liked; return nil } }
 			plain := ansi.Strip(p.View(a))
-			for i, key := range []symbol.Key{symbol.Favorite, symbol.Previous, symbol.Pause, symbol.Next, symbol.Close} {
+			for i, key := range []symbol.Key{symbol.Favorite, symbol.Previous, symbol.SeekBackward, symbol.Pause, symbol.SeekForward, symbol.Next, symbol.Close} {
 				if i == controlLike && !p.likeVisible() {
 					t.Fatalf("preset %s hid the like control", preset)
 				}
@@ -40,8 +40,36 @@ func TestPlaybackIconControlsAcrossPresets(t *testing.T) {
 					p.Update(tea.MouseClickMsg{X: b.x, Y: p.buttonY, Button: tea.MouseLeft}, a)
 				}
 			}
-			if len(calls) != 3 || calls[0] != keybindings.OpPrevious || calls[1] != keybindings.OpToggle || calls[2] != keybindings.OpNext {
-				t.Fatalf("icon actions changed: %v", calls)
+			wantCalls := []keybindings.OperateType{
+				keybindings.OpPrevious, keybindings.OpSeekBackward5s, keybindings.OpToggle,
+				keybindings.OpSeekForward5s, keybindings.OpNext,
+			}
+			if len(calls) != len(wantCalls) {
+				t.Fatalf("icon actions = %v, want %v", calls, wantCalls)
+			}
+			for i, want := range wantCalls {
+				if calls[i] != want {
+					t.Fatalf("icon actions = %v, want %v", calls, wantCalls)
+				}
+			}
+			calls = nil
+			p.Update(tea.MouseMotionMsg{X: p.controlButtons[controlSeekBackward].x, Y: p.buttonY, Mod: tea.ModShift}, a)
+			shifted := ansi.Strip(p.View(a))
+			for _, key := range []symbol.Key{symbol.SeekBackwardLong, symbol.SeekForwardLong} {
+				if !strings.Contains(shifted, symbol.Get(key)) {
+					t.Fatalf("preset %s missing shifted icon %s", preset, key.Name())
+				}
+			}
+			p.Update(tea.MouseClickMsg{X: p.controlButtons[controlSeekBackward].x, Y: p.buttonY, Button: tea.MouseLeft, Mod: tea.ModShift}, a)
+			p.Update(tea.MouseClickMsg{X: p.controlButtons[controlSeekForward].x, Y: p.buttonY, Button: tea.MouseLeft, Mod: tea.ModShift}, a)
+			wantShiftCalls := []keybindings.OperateType{keybindings.OpSeekBackward10s, keybindings.OpSeekForward10s}
+			if len(calls) != len(wantShiftCalls) {
+				t.Fatalf("shifted icon actions = %v, want %v", calls, wantShiftCalls)
+			}
+			for i, want := range wantShiftCalls {
+				if calls[i] != want {
+					t.Fatalf("shifted icon actions = %v, want %v", calls, wantShiftCalls)
+				}
 			}
 			state.status = types.Paused
 			if paused := ansi.Strip(p.View(a)); !strings.Contains(paused, symbol.Get(symbol.Play)) {
@@ -71,6 +99,7 @@ func TestPlaybackIconOverridesUpdateLayoutAndFocus(t *testing.T) {
 	if p.controlButtons[controlPrevious].width != 0 {
 		t.Fatal("hidden symbol retained clickable control")
 	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab}, a)
 	p.Update(tea.KeyPressMsg{Code: tea.KeyTab}, a)
 	p.Update(tea.KeyPressMsg{Code: tea.KeyTab}, a)
 	if p.controlFocus != controlToggle {

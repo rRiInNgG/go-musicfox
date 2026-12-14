@@ -7,11 +7,11 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
-	"github.com/anhoder/foxful-cli/symbol"
 
 	"github.com/go-musicfox/go-musicfox/internal/composer"
 	ne "github.com/go-musicfox/go-musicfox/internal/netease"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	_struct "github.com/go-musicfox/go-musicfox/utils/struct"
 )
 
@@ -347,8 +347,13 @@ func buildAlbumActions(n *Netease) []ActionItem {
 }
 
 func buildSongActions(n *Netease, isSelected bool) []ActionItem {
-	if song, ok := getTargetSong(n, isSelected); ok && song.DjRadioEpisodeId != 0 {
-		return buildPodcastSongActions(n, song, isSelected)
+	if song, ok := getTargetSong(n, isSelected); ok {
+		if song.RSS != nil {
+			return buildRSSSongActions(n, song, isSelected)
+		}
+		if song.DjRadioEpisodeId != 0 {
+			return buildPodcastSongActions(n, song, isSelected)
+		}
 	}
 	items := []ActionItem{
 		{

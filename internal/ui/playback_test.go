@@ -23,7 +23,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/model"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/symbol"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
@@ -36,6 +35,7 @@ import (
 	"github.com/go-musicfox/go-musicfox/internal/reporter"
 	"github.com/go-musicfox/go-musicfox/internal/storage"
 	"github.com/go-musicfox/go-musicfox/internal/structs"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 	"github.com/go-musicfox/go-musicfox/internal/track"
 	"github.com/go-musicfox/go-musicfox/internal/types"
 	"github.com/go-musicfox/go-musicfox/internal/ui/kitty"
@@ -67,7 +67,7 @@ func (f *playbackHostFixture) mount() {
 	}
 	f.Page = playbackpage.New(playbackpage.Dependencies{
 		State: f.state, Lyrics: f.lyrics, Spectrum: f.spectrum.provider, Cover: cover, Visualizer: f.visualizer,
-		RenderLyrics: func(count int, ms int64) []string {
+		RenderLyrics: func(count int, ms int64) ([]string, []time.Duration) {
 			r := &LyricRenderer{lyricService: f.lyrics, lyricLines: count, lyrics: make([]string, count), currentTimeMs: ms}
 			state := f.lyrics.State()
 			center := (count - 1) / 2
@@ -80,7 +80,7 @@ func (f *playbackHostFixture) mount() {
 			} else {
 				r.lyrics[center] = style.CurrentStyleSet().Muted.Render("暂无歌词")
 			}
-			return r.lyrics
+			return r.lyrics, nil
 		},
 		Control: func(keybindings.OperateType) {}, PlaybackLocked: func() bool { return false }, OnCollapse: func() {},
 		CellSize:    func() (int, int) { return f.netease.terminalCellWidth, f.netease.terminalCellHeight },
@@ -114,8 +114,11 @@ func newPlaybackPageTest(t *testing.T) (*model.App, *playbackHostFixture, *playb
 func loadPlaybackLyrics(t *testing.T, f *playbackHostFixture, data structs.LRCData) {
 	t.Helper()
 	f.fetcher.data = data
-	if err := f.lyrics.SetSong(context.Background(), f.state.CurSong()); err != nil {
-		t.Fatal(err)
+	song := f.state.CurSong()
+	loadID := f.lyrics.BeginSong(song.Id)
+	loaded, err := f.lyrics.SetSong(context.Background(), song, loadID)
+	if err != nil || !loaded {
+		t.Fatalf("SetSong() = loaded %v, error %v", loaded, err)
 	}
 	f.lyrics.UpdatePosition(f.state.PassedTime())
 }
@@ -138,6 +141,10 @@ func newPlaybackCoverTest(t *testing.T) (*model.App, *playbackHostFixture, *play
 	state.song.PicUrl = server.URL + "/first.png"
 	f.cover = &CoverRenderer{state: state, imageCache: kitty.NewImageCache(2), kittySupport: true, renderChan: make(chan renderResult, 1)}
 	f.mount()
+	t.Cleanup(func() {
+		f.cover.ClearDisplayed()
+		waitForPendingCover(f.cover)
+	})
 	return a, f, state, writes
 }
 func playbackButtonPoint(t *testing.T, view, label string) (int, int) {
@@ -532,6 +539,10 @@ func TestPlaybackTransportCurrentTrackControls(t *testing.T) {
 			t.Fatalf("seek %c: audio %v remote %v want %v", tc.key, engine.passed, remote.seek, tc.want)
 		}
 	}
+	n.controlPlaybackPage(keybindings.OpSeekBackward10s)
+	if engine.passed != 16*time.Second || remote.seek != 16*time.Second {
+		t.Fatalf("backward ten second control: audio %v remote %v", engine.passed, remote.seek)
+	}
 	p.Update(tea.KeyPressMsg{Code: ']'}, a)
 	if n.player.CurSong().Id != 3 {
 		t.Fatalf("next shortcut selected %d", n.player.CurSong().Id)
@@ -557,7 +568,7 @@ func TestPlaybackTransportCurrentTrackControls(t *testing.T) {
 }
 func TestPlaybackTransportMultiroomReadOnly(t *testing.T) {
 	_, n, engine := newMultiroomControlTestApp(t)
-	for _, op := range []keybindings.OperateType{keybindings.OpToggle, keybindings.OpPlayOrToggle, keybindings.OpPrevious, keybindings.OpNext, keybindings.OpSeekBackward1s, keybindings.OpSeekBackward5s, keybindings.OpSeekForward5s, keybindings.OpSeekForward10s, keybindings.OpSwitchPlayMode} {
+	for _, op := range []keybindings.OperateType{keybindings.OpToggle, keybindings.OpPlayOrToggle, keybindings.OpPrevious, keybindings.OpNext, keybindings.OpSeekBackward1s, keybindings.OpSeekBackward5s, keybindings.OpSeekBackward10s, keybindings.OpSeekForward5s, keybindings.OpSeekForward10s, keybindings.OpSwitchPlayMode} {
 		n.controlPlaybackPage(op)
 	}
 	assertMultiroomQueueUnchanged(t, n, engine)
@@ -836,7 +847,7 @@ func assertPlaybackCoverSongAndTime(t *testing.T, lines []string, song, clock st
 
 func TestPlaybackCoverTransmitsOnceAndReplacesSong(t *testing.T) {
 	app, p, state, writes := newPlaybackCoverTest(t)
-	lines := assertPlaybackPageDimensions(t, p.View(app), 80, 24)
+	lines := assertPlaybackPageDimensions(t, waitForPlaybackCover(t, p, app, state.song.Id), 80, 24)
 	assertPlaybackCoverSongAndTime(t, lines, state.song.Name, "00:17 / 03:00")
 	first := assertPlaybackCoverTransfer(t, writes.String())
 	writes.Reset()
@@ -850,7 +861,7 @@ func TestPlaybackCoverTransmitsOnceAndReplacesSong(t *testing.T) {
 	state.song.PicUrl = strings.TrimSuffix(state.song.PicUrl, "/first.png") + "/second.png"
 	state.song.Duration = time.Minute
 	state.passed = 2 * time.Second
-	lines = assertPlaybackPageDimensions(t, p.View(app), 80, 24)
+	lines = assertPlaybackPageDimensions(t, waitForPlaybackCover(t, p, app, state.song.Id), 80, 24)
 	assertPlaybackCoverSongAndTime(t, lines, state.song.Name, "00:02 / 01:00")
 	second := assertPlaybackCoverTransfer(t, writes.String())
 	if bytes.Equal(first.png, second.png) {
@@ -863,11 +874,11 @@ func TestPlaybackCoverTransmitsOnceAndReplacesSong(t *testing.T) {
 
 func TestPlaybackCoverResizeAndSmallWindowCleanup(t *testing.T) {
 	app, p, state, writes := newPlaybackCoverTest(t)
-	assertPlaybackPageDimensions(t, p.View(app), 80, 24)
+	assertPlaybackPageDimensions(t, waitForPlaybackCover(t, p, app, state.song.Id), 80, 24)
 	initial := assertPlaybackCoverTransfer(t, writes.String())
 	writes.Reset()
 	_, _ = app.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
-	lines := assertPlaybackPageDimensions(t, p.View(app), 120, 32)
+	lines := assertPlaybackPageDimensions(t, waitForPlaybackCover(t, p, app, state.song.Id), 120, 32)
 	resized := assertPlaybackCoverTransfer(t, writes.String())
 	assertPlaybackCoverSongAndTime(t, lines, state.song.Name, "00:17 / 03:00")
 	if initial.cols == resized.cols {
@@ -878,7 +889,7 @@ func TestPlaybackCoverResizeAndSmallWindowCleanup(t *testing.T) {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			_, _ = app.Update(tea.WindowSizeMsg{Width: 76, Height: 16})
 			writes.Reset()
-			assertPlaybackPageDimensions(t, p.View(app), 76, 16)
+			assertPlaybackPageDimensions(t, waitForPlaybackCover(t, p, app, state.song.Id), 76, 16)
 			assertPlaybackCoverTransfer(t, writes.String())
 			writes.Reset()
 			_, _ = app.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
@@ -898,7 +909,7 @@ func TestPlaybackCoverResizeAndSmallWindowCleanup(t *testing.T) {
 
 func TestPlaybackCoverMissingURLRemovesPreviousImage(t *testing.T) {
 	app, p, state, writes := newPlaybackCoverTest(t)
-	p.View(app)
+	waitForPlaybackCover(t, p, app, state.song.Id)
 	assertPlaybackCoverTransfer(t, writes.String())
 	writes.Reset()
 	state.song.Id++
@@ -919,7 +930,7 @@ func TestPlaybackCoverCollapseClearsAndPauseKeepsImage(t *testing.T) {
 		t.Run(event, func(t *testing.T) {
 			app, p, state, writes := newPlaybackCoverTest(t)
 			loadPlaybackLyrics(t, p, structs.LRCData{Original: "[00:15.00]暂停后保留的歌词"})
-			p.View(app)
+			waitForPlaybackCover(t, p, app, state.song.Id)
 			assertPlaybackCoverTransfer(t, writes.String())
 			writes.Reset()
 			var msg tea.Msg
@@ -983,7 +994,7 @@ func TestPlaybackCoverBackgroundsKeepImageAwayFromText(t *testing.T) {
 			for _, size := range [][2]int{{76, 16}, {80, 24}, {120, 32}} {
 				_, _ = app.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 				writes.Reset()
-				lines := assertPlaybackPageDimensions(t, p.View(app), size[0], size[1])
+				lines := assertPlaybackPageDimensions(t, waitForPlaybackCover(t, p, app, state.song.Id), size[0], size[1])
 				assertPlaybackCoverSongAndTime(t, lines, state.song.Name, "00:17 / 03:00")
 				transfer := assertPlaybackCoverTransfer(t, writes.String())
 				if transfer.z != background.z {
@@ -1071,7 +1082,11 @@ func TestPlaybackCoverViewAtMovesWithoutDownloadingAgain(t *testing.T) {
 	app, p, state, writes := newPlaybackCoverTest(t)
 	server, requests := newPlaybackCoverPNGServer(t)
 	state.song.PicUrl = server.URL + "/first.png"
-	p.cover.viewAt(app, 2, 3, 20, 10)
+	waitForCoverState(t, func() { p.cover.viewAt(app, 2, 3, 20, 10) }, func() bool {
+		p.cover.mu.Lock()
+		defer p.cover.mu.Unlock()
+		return p.cover.imageRendered && p.cover.currentSongID == state.song.Id
+	})
 	first := assertPlaybackCoverTransfer(t, writes.String())
 	writes.Reset()
 	p.cover.viewAt(app, 11, 7, 20, 10)
@@ -1206,6 +1221,7 @@ func TestPlaybackBreathingDoesNotRetransmitCover(t *testing.T) {
 	p.spectrum.provider = provider
 	p.mount()
 	activatePageTestSymbols(t, map[string]string{"brailleBase": "⠀"})
+	waitForPlaybackCover(t, p, a, state.song.Id)
 	view := p.View(a)
 	assertPlaybackPageDimensions(t, view, 80, 24)
 	transfer := assertPlaybackCoverTransfer(t, writes.String())
@@ -1214,7 +1230,9 @@ func TestPlaybackBreathingDoesNotRetransmitCover(t *testing.T) {
 	}
 	writes.Reset()
 	provider.level = 0
-	time.Sleep(time.Millisecond)
+	// The async cover settle above renders several frames at the loud level;
+	// allow enough time for the smoothed energy to visibly decay.
+	time.Sleep(50 * time.Millisecond)
 	quiet := p.View(a)
 	if quiet == view {
 		t.Fatal("breathing did not respond to silence")
@@ -1235,14 +1253,14 @@ func TestPlaybackBreathingDoesNotRetransmitCover(t *testing.T) {
 }
 
 func TestPlaybackPageIndependentCoverAndTextVisibility(t *testing.T) {
-	a, p, _, writes := newPlaybackCoverTest(t)
+	a, p, state, writes := newPlaybackCoverTest(t)
 	configs.AppConfig.Main.Lyric.Cover.Show = false
 	configs.AppConfig.Main.Lyric.Show = false
 	configs.AppConfig.Main.Visualizer.Enable = false
 	loadPlaybackLyrics(t, p, structs.LRCData{Original: "[00:00.00]独立歌词"})
 	p.spectrum.provider = playbackPageSpectrumProvider{}
 	p.mount()
-	view := p.View(a)
+	view := waitForPlaybackCover(t, p, a, state.song.Id)
 	assertPlaybackCoverTransfer(t, writes.String())
 	if !strings.Contains(ansi.Strip(view), "独立歌词") {
 		t.Fatal("main lyric switch hid playback lyrics")
@@ -1344,5 +1362,36 @@ func TestPlaybackTerminalCellReportsAreRetainedAcrossPages(t *testing.T) {
 	p.Update(uv.CellSizeEvent{Width: 0, Height: 0}, a)
 	if n.terminalCellWidth != 10 || n.terminalCellHeight != 25 {
 		t.Fatal("invalid terminal report replaced known dimensions")
+	}
+}
+
+func TestPlaybackLyricRowsExposeSeekTargets(t *testing.T) {
+	_, f, state := newPlaybackPageTest(t)
+	state.passed = 16 * time.Second
+	loadPlaybackLyrics(t, f, structs.LRCData{Original: "[00:15.00]这一句\n[00:20.00]下一句"})
+	f.netease.lyricService = f.lyrics
+	renderer := NewLyricRenderer(f.netease, f.lyrics, true)
+	lines, targets := f.netease.renderPlaybackLyricRows(renderer, 7, state.PassedTime().Milliseconds())
+	if len(lines) != 7 || len(targets) != 7 {
+		t.Fatalf("rendered %d lines and %d targets, want 7", len(lines), len(targets))
+	}
+	want := map[time.Duration]string{15 * time.Second: "这一句", 20 * time.Second: "下一句"}
+	blank := false
+	for i, target := range targets {
+		text, ok := want[target]
+		if !ok {
+			blank = blank || target < 0
+			continue
+		}
+		if !strings.Contains(ansi.Strip(lines[i]), text) {
+			t.Fatalf("row %d target %v rendered %q, want %q", i, target, ansi.Strip(lines[i]), text)
+		}
+		delete(want, target)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing lyric targets: %v in %v", want, targets)
+	}
+	if !blank {
+		t.Fatal("blank rows must not expose seek targets")
 	}
 }

@@ -8,12 +8,12 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/anhoder/foxful-cli/style"
-	"github.com/anhoder/foxful-cli/symbol"
 	"github.com/lucasb-eyer/go-colorful"
 
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/internal/lyric"
 	playback "github.com/go-musicfox/go-musicfox/internal/playback"
+	"github.com/go-musicfox/go-musicfox/internal/symbol"
 )
 
 // stageLyricLines keeps timing in the lyric timeline, including its user offset.
@@ -30,8 +30,10 @@ func (p *Page) stageLyricLinesWithState(count int, state lyric.State) []string {
 	p.lyrics.countdown = ""
 	p.lyrics.scrollRows = [2]int{-1, -1}
 	if count <= 0 {
+		p.lyricTargets = p.lyricTargets[:0]
 		return nil
 	}
+	p.resizeLyricTargets(count)
 	r := p.lyrics
 	if cap(r.lyrics) < count {
 		r.lyrics = make([]string, count)
@@ -137,8 +139,12 @@ func (p *Page) stageLyricLinesWithState(count int, state lyric.State) []string {
 		if i == index {
 			r.scrollRows[0] = originalRow
 		}
+		if text(i) != "" {
+			p.setLyricTarget(originalRow, start(i), state.OffsetMs)
+		}
 		translated := translation(i)
 		if translated != "" && row < count {
+			p.setLyricTarget(row, start(i), state.OffsetMs)
 			r.lyrics[row] = lipgloss.NewStyle().Foreground(translationColor).Render("[" + translated + "]")
 			if i == index {
 				r.scrollRows[1] = row

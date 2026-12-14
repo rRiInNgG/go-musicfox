@@ -41,34 +41,12 @@ func (n *Netease) playbackPage(back model.Page) *playbackpage.Page {
 	return playbackpage.New(playbackpage.Dependencies{
 		State: n.player, Lyrics: n.lyricService, Spectrum: provider, Cover: cover,
 		Visualizer: &playbackVisualizer{spectrum: spectrum, spectrogram: spectrogram},
-		RenderLyrics: func(count int, passedMs int64) []string {
-			if cap(lyrics.lyrics) < count {
-				lyrics.lyrics = make([]string, count)
-			} else {
-				lyrics.lyrics = lyrics.lyrics[:count]
-				clear(lyrics.lyrics)
-			}
-			lyrics.lyricLines = count
-			lyrics.SetCurrentTime(passedMs)
-			if n.lyricService == nil {
-				return lyrics.lyrics
-			}
-			state := n.lyricService.State()
-			center := (count - 1) / 2
-			switch {
-			case state.IsRunning && state.YRCEnabled && len(state.YRCLines) > 0:
-				state.YRCLineIndex = max(0, min(state.YRCLineIndex, len(state.YRCLines)-1))
-				lyrics.prepareYRCLines(state, center)
-			case state.IsRunning && len(state.Fragments) > 0:
-				state.CurrentIndex = max(0, min(state.CurrentIndex, len(state.Fragments)-1))
-				lyrics.renderLRCWithMode(state, center, passedMs)
-			default:
-				lyrics.lyrics[center] = n.StyleSet().Muted.Render("暂无歌词")
-			}
-			return lyrics.lyrics
+		RenderLyrics: func(count int, passedMs int64) ([]string, []time.Duration) {
+			return n.renderPlaybackLyricRows(lyrics, count, passedMs)
 		},
 		Control:     n.controlPlaybackPage,
 		Seek:        n.seekPlaybackProgress,
+		SeekLyric:   n.seekLyricLine,
 		Chapters:    n.progressChapters,
 		SeekChapter: n.seekChapter,
 		Liked:       likelist.IsLikeSong,
@@ -94,6 +72,43 @@ func (n *Netease) playbackPage(back model.Page) *playbackpage.Page {
 		SetCellSize:    func(width, height int) { n.terminalCellWidth, n.terminalCellHeight = width, height },
 		WindowSize:     func() (int, int) { return n.WindowWidth(), n.WindowHeight() },
 	}, back)
+}
+
+// renderPlaybackLyricRows renders the playback lyric viewport together with
+// one seek target per row so the page can place its hover play button.
+func (n *Netease) renderPlaybackLyricRows(lyrics *LyricRenderer, count int, passedMs int64) ([]string, []time.Duration) {
+	if cap(lyrics.lyrics) < count {
+		lyrics.lyrics = make([]string, count)
+	} else {
+		lyrics.lyrics = lyrics.lyrics[:count]
+		clear(lyrics.lyrics)
+	}
+	if cap(lyrics.lineTargets) < count {
+		lyrics.lineTargets = make([]time.Duration, count)
+	} else {
+		lyrics.lineTargets = lyrics.lineTargets[:count]
+	}
+	for i := range lyrics.lineTargets {
+		lyrics.lineTargets[i] = -1
+	}
+	lyrics.lyricLines = count
+	lyrics.SetCurrentTime(passedMs)
+	if n.lyricService == nil {
+		return lyrics.lyrics, lyrics.lineTargets
+	}
+	state := n.lyricService.State()
+	center := (count - 1) / 2
+	switch {
+	case state.IsRunning && state.YRCEnabled && len(state.YRCLines) > 0:
+		state.YRCLineIndex = max(0, min(state.YRCLineIndex, len(state.YRCLines)-1))
+		lyrics.prepareYRCLines(state, center)
+	case state.IsRunning && len(state.Fragments) > 0:
+		state.CurrentIndex = max(0, min(state.CurrentIndex, len(state.Fragments)-1))
+		lyrics.renderLRCWithMode(state, center, passedMs)
+	default:
+		lyrics.lyrics[center] = n.StyleSet().Muted.Render("暂无歌词")
+	}
+	return lyrics.lyrics, lyrics.lineTargets
 }
 
 type playbackCover struct{ renderer *CoverRenderer }
@@ -151,7 +166,7 @@ func (n *Netease) controlPlaybackPage(op keybindings.OperateType) {
 		return
 	}
 	switch op {
-	case keybindings.OpPlayOrToggle, keybindings.OpToggle, keybindings.OpPrevious, keybindings.OpNext, keybindings.OpSeekBackward5s, keybindings.OpSeekBackward1s, keybindings.OpSeekForward5s, keybindings.OpSeekForward10s, keybindings.OpSwitchPlayMode:
+	case keybindings.OpPlayOrToggle, keybindings.OpToggle, keybindings.OpPrevious, keybindings.OpNext, keybindings.OpSeekBackward5s, keybindings.OpSeekBackward1s, keybindings.OpSeekBackward10s, keybindings.OpSeekForward5s, keybindings.OpSeekForward10s, keybindings.OpSwitchPlayMode:
 		if n.blockLocalPlayback() {
 			return
 		}
@@ -172,13 +187,15 @@ func (n *Netease) controlPlaybackPage(op keybindings.OperateType) {
 	case keybindings.OpNext:
 		p.NextSong(true)
 	case keybindings.OpSeekBackward5s:
-		p.Seek(max(0, p.PassedTime()-5*time.Second))
+		p.seekBy(op, -5*time.Second)
 	case keybindings.OpSeekBackward1s:
-		p.Seek(max(0, p.PassedTime()-time.Second))
+		p.seekBy(op, -time.Second)
+	case keybindings.OpSeekBackward10s:
+		p.seekBy(op, -10*time.Second)
 	case keybindings.OpSeekForward5s:
-		p.Seek(p.PassedTime() + 5*time.Second)
+		p.seekBy(op, 5*time.Second)
 	case keybindings.OpSeekForward10s:
-		p.Seek(p.PassedTime() + 10*time.Second)
+		p.seekBy(op, 10*time.Second)
 	case keybindings.OpVolumeDown:
 		p.DownVolume()
 	case keybindings.OpVolumeUp:
@@ -206,6 +223,34 @@ func (n *Netease) seekPlaybackProgress(offset, width int) bool {
 	p.Seek(seconds * time.Second)
 	if p.State() != types.Playing {
 		p.Resume()
+	}
+	return true
+}
+
+// seekLyricLine jumps to a lyric line's timestamp and resumes paused playback.
+func (n *Netease) seekLyricLine(target time.Duration) bool {
+	if n.player == nil || n.player.Player == nil {
+		return false
+	}
+	if n.blockLocalPlayback() {
+		return false
+	}
+	p := n.player
+	song := p.CurSong()
+	music := p.CurMusic()
+	if song.Id == 0 || music.Id != song.Id || music.Duration < time.Second {
+		return false
+	}
+	if target < 0 {
+		target = 0
+	}
+	if target >= music.Duration {
+		target = music.Duration - time.Millisecond
+	}
+	p.Seek(target)
+	if p.State() != types.Playing {
+		p.Resume()
+		p.SyncPlayingInfo()
 	}
 	return true
 }
@@ -257,6 +302,12 @@ func (n *Netease) filterPlaybackIdle(msg tea.Msg, now time.Time) tea.Msg {
 
 // PlaybackPageMsgHandle preserves pending menu actions before entering the idle page.
 func (n *Netease) PlaybackPageMsgHandle(msg tea.Msg, a *model.App) (model.Page, tea.Cmd) {
+	if refresh, ok := msg.(rssSubscriptionRefreshMsg); ok {
+		return n.handleRSSSubscriptionRefresh(refresh, a)
+	}
+	if refresh, ok := msg.(rssFeedRefreshMsg); ok {
+		return n.handleRSSFeedRefresh(refresh, a)
+	}
 	if expired, ok := msg.(progressHoverExpiredMsg); ok {
 		if n.progressRenderer != nil && n.progressRenderer.expireHover(expired.generation) {
 			return nil, a.RerenderCmd(false)
