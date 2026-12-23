@@ -7,9 +7,10 @@ import (
 	"strings"
 
 	"github.com/buger/jsonparser"
+	"github.com/go-musicfox/netease-music/service"
+
 	"github.com/go-musicfox/go-musicfox/internal/configs"
 	"github.com/go-musicfox/go-musicfox/utils/mathx"
-	"github.com/go-musicfox/netease-music/service"
 )
 
 // PlayableInfo 歌曲的 URL 等信息
@@ -36,7 +37,7 @@ func FetchPlayableInfo(songID int64, quality service.SongQualityLevel) (Playable
 		SkipUNM: true,
 	}
 	code, response, _ := urlService.SongUrl()
-	slog.Debug("fetch song url", "code", code, "response", string(response))
+	slog.Debug("fetch song url", "song_id", songID, "code", code)
 	if code != 200 {
 		return PlayableInfo{}, errors.New(string(response))
 	}
@@ -57,7 +58,7 @@ func FetchPlayableInfo(songID int64, quality service.SongQualityLevel) (Playable
 			Br: br,
 		}
 		code, response = s.SongUrl()
-		slog.Debug("retry fetch song url", "code", code, "response", string(response))
+		slog.Debug("retry fetch song url", "song_id", songID, "code", code)
 		if code != 200 {
 			return PlayableInfo{}, errors.New(string(response))
 		}
