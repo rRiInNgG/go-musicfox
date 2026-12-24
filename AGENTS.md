@@ -176,11 +176,12 @@ type Player interface {
 
 | 引擎 | 平台 | 特点 |
 |------|------|------|
-| Beep（默认） | 跨平台 | MP3/FLAC/OGG/WAV；可选 MP3 无缝播放 |
+| Beep（跨平台通用/兜底） | 跨平台 | MP3/FLAC/OGG/WAV；可选 MP3 无缝播放 |
 | DLNA | 跨平台 | 设备投送 |
-| MPV | 跨平台 | IPC 控制；自然结束时暂停并保留播放计时供切歌上报 |
+| GStreamer（64 位 Linux 默认优先） | Linux（64 位） | `internal/linuxdriver/gstreamer` 经 purego 零 CGO 懒加载 `libgstreamer-1.0.so.0`（`playbin3`/`playbin`），支持 PipeWire/PulseAudio/ALSA、管线内 pad probe 实时频谱、`about-to-finish` 无缝播放与 Go `appsrc` 灌流；32 位架构或运行时插件探测不可用时 `auto` 在 `NewPlayerFromConfig` 中自动回退 `beep` |
+| MPV | 跨平台 | 64 位 Linux 未指定自定义 `bin` 时优先经 `internal/linuxdriver/libmpv`（purego `libmpv.so.2`/`so.1`）进程内直调（含 `loadfile append` 无缝播放），32 位或缺失时自动回退外部进程 IPC 控制；自然结束时暂停并保留播放计时供切歌上报 |
 | MPD | Linux | 远程服务器 |
-|AVFoundation|macOS|起播期间为 `types.Buffering`，原生播放时钟推进后进入 `types.Playing`；远程歌曲通过 `player.SourceRetryPlayer` 重新解析失效音源，房间结束后不再重试|
+|AVFoundation|macOS|起播期间为 `types.Buffering`，原生播放时钟推进后进入 `types.Playing`；远程歌曲通过 `player.SourceRetryPlayer` 重新解析失效音源，房间结束后不再重试。`player.SeekCachePlayer` 接管 FLAC、MP3 的播放缓存，远程 FLAC 开启缓存时起播后后台下载，关闭缓存时首次跳转才下载临时文件，跳转时切换到本地精确时间轴。|
 | MediaPlayer | Windows | WinRT API |
 
 ### 事件处理
@@ -198,6 +199,7 @@ type Player interface {
 - **榜单**：一级菜单「排行榜」通过 `internal/netease/rank.go` 读取新版分类榜单并兼容旧列表。详情复用 `PlaylistDetailMenu`，按榜单有序歌曲 ID 快照分批浏览；开始播放或整榜入队前补齐快照，保留歌单评论与播放操作。普通歌单不使用榜单分页。
 - **一起听**：一级菜单「一起听」支持创建双人房/多人房、分享链接或 `roomId inviterId [multi]` 加入、从剪贴板加入、退出与重启恢复。`internal/together` 封装双人房间（`sync/playlist`）与多人房间（`multi/match`）API；房间状态由 HTTP 轮询与心跳维护。双人房双向同步播放列表与指令，多人房按 `status` 与 `nextSongs` 跟随播放，禁用本地播放控制和队列修改，保留音量、浏览与收藏，退出后恢复控制。播放控制通过 `together.Player` 与 `internal/ui.Player` 对接；关闭应用时结束房间并停止心跳。
 - **历史房间**：「一起听」→「历史房间」按游标读取账号记录，可滚动的详情弹窗区分个人参与报告与房间歌曲，遵循匿名和会员可见范围。`internal/together` 校验账号与房间状态，凭对应邀请加入原房间，或确认后创建新房再次邀请。
+- **多人房已播记录**：「我听过」按播放结束时间倒序展示当前房间最近 100 条已播推荐，以业务 ID 区分重复歌曲。与待播列表独立保留焦点和滚动位置，切歌或手动刷新时更新，不改变本地播放队列。
 - **一起听匹配**：选中歌曲（`m` / 右键）、当前歌曲（`M`）及「一起听」菜单可选择双人或多人匹配。`internal/together` 按账号隔离请求，`internal/together/mini` 仅在匹配期间接收对应房型的通知；等待弹窗支持取消，保留本地播放。双人匹配经确认与成功通知、多人匹配经房间快照确认后，由 UI 线程校验会话并交给 `together.Manager`，复用对应房型的详情与播放同步。
 - **一起听房间详情**：创建、加入、匹配、状态栏与播放页均进入 `internal/ui/together_room_page.go` 的 `TogetherRoomPage`。详情读取 `Manager.Snapshot()` 展示播放进度、成员与角色，支持复制邀请、刷新和确认退出；双人房可共享控制，多人房提供切歌请求、推歌搜索与页内待播操作。邀请支持 `share`/`multishare` 与 `163cn.tv`/`url.cn` 短链。
 - **房间播放与待播**：状态栏与播放页用 `Manager.RoomSummary()` 读取缓存的房型、人数及推荐标识。播放页用房型图标打开详情，双人房保留播放控制，多人房以「想切歌」图标（`togetherSkip`）发起请求，收起、喜欢和音量可用。播放页图标按钮按当前操作显示悬停文字。`TogetherRoomPage` 的待播区按游标自动加载全部页面，按推荐业务 ID 去重并保留同歌不同推荐，支持顶歌与经归属校验、确认后的删除本人推荐。
@@ -214,7 +216,7 @@ type Player interface {
 - **存储**：BoltDB，保存用户信息、播放状态、播放列表快照、桌面歌词窗口位置/显示器。播放列表快照丢弃依赖临时直链的条目（直播流、DIFM 曲目），避免重启后恢复为不可播放项。
 - **扫码登录**：`internal/ui/login_qr_page.go` 经 `internal/ui/qr_login_client.go` 直接请求网易云接口（非 `service.LoginQRService`），以 `req/v3` 的 `SetTLSFingerprintChrome()` 与完整浏览器 Headers 规避反爬检测；轮询每次绑定最新全局 CookieJar（`neteaseutil.GetGlobalCookieJar()`）。
 - **网页登录**：页面层 `internal/ui/login_webview_page.go` 平台无关，三平台实现均零 CGO——macOS WKWebView（`internal/macdriver/webkit`）、Windows WebView2（`internal/ui/login_webview_windows.go`，依赖 `13thgoutham/go-webview2` fork）、Linux WebKitGTK（`internal/webkitgtk`，优先 6.0 栈、回退 4.1）。通过原生 cookie API 轮询 HttpOnly 的 `MUSIC_U`；WebView 运行时不可用时「网页登录」入口自动隐藏。
-- **实时频谱**：`osx`（macOS）与 `beep` 引擎提供 PCM，`internal/player/spectrum.go` 异步分析并用 `harmonica` 弹簧插值。主菜单频谱由 `[main].frameRate` 与 `[main.visualizer]` 控制，播放页由 `main.playbackPage.enable` 与 `showSpectrum` 独立启用并复用渲染样式；macOS 桌面歌词通过 `Controller.SetSpectrumProvider` 绑定音频源，按 `[main.lyric.desktopLyrics].spectrumFPS` 独立刷新（默认 30，上限 60），隐藏或暂停时停止刷新。共享分析器满足各界面的较高帧率，各界面持有独立 PCM 快照缓冲。
+- **实时频谱**：`osx`（macOS）、`gstreamer`（Linux，`internal/linuxdriver/gstreamer` 管线内 `tee` 旁路 `fakesink` pad probe 零权限采集 F32LE PCM）、`beep` 与 `win_media`（Windows，`internal/windriver/wasapi` 纯 Go COM 调 `ActivateAudioInterfaceAsync` 进程级 WASAPI 环回采集，探测失败经 `player.SpectrumAvailabilityProvider` / `player.HasSpectrum` 静默降级不占行）引擎提供 PCM，`internal/player/spectrum.go` 异步分析并用 `harmonica` 弹簧插值。主菜单频谱由 `[main].frameRate` 与 `[main.visualizer]` 控制，播放页由 `main.playbackPage.enable` 与 `showSpectrum` 独立启用并复用渲染样式；macOS 桌面歌词通过 `Controller.SetSpectrumProvider` 绑定音频源，按 `[main.lyric.desktopLyrics].spectrumFPS` 独立刷新（默认 30，上限 60），隐藏或暂停时停止刷新。共享分析器满足各界面的较高帧率，各界面持有独立 PCM 快照缓冲。
 - **终端窗口标题**：`[main.windowTitle]` 控制 OSC 2 标题同步；`enable` 默认开启，`idle` 为启动页与无歌曲时的标题（默认 `musicfox`）。启动页以跑马灯滚动 `idle`，播放时显示「歌名 - 歌手」，退出时清空；更新经 `tea.RawMsg` 汇入渲染输出队列。tmux 需开启 `set-titles on` 才会传递到外层终端。
 - **主题**：`[dark.app]` / `[light.app]` 的显式非透明 `background` 作为应用与自定义页面整窗背景；未设置或 `transparent` 时保持终端透明。语义色、状态栏、播放栏、弹窗动作按钮（`[dark.popup.action]` 等）、菜单圆角分隔符（`menuSelectedSepLeft`/`menuSelectedSepRight`）与进度条渐变均可覆写，缺省回落到主题调色板。切换主题时以名称写入 `theme.activeTheme`，系统外观变化只切换当前主题的明暗变体。
 - **符号集**：`[theme].symbolPreset` 选择 `nerd-font`（默认）、`unicode` 或 `ascii`。`github.com/anhoder/foxful-cli/symbol` 只保留框架自身引用的语义符号；musicfox 在 `internal/symbol` 包初始化期用 `Register` 注册应用符号，二者合并为同一目录，主题覆写、校验与「Symbol 自检」一致生效。注册必须在包初始化期完成，目录冻结后再注册会 panic。主题文件 `[symbols]` 与分预设子表覆写内置预设，普通符号支持多字符与隐藏，绘图单元保留网格约束。主题激活时发布不可变符号表并使布局缓存失效；其他依赖内部字符不接入覆写，用户内容保持原样。完整键与约束见 [docs/symbols.md](docs/symbols.md)。

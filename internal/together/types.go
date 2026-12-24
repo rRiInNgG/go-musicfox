@@ -20,6 +20,9 @@ type RoomUser struct {
 // RoomUnavailable is returned when the server reports a room that cannot be joined.
 const RoomUnavailable _struct.ResCode = 100
 
+// CheckTokenUnavailable distinguishes a failed prerequisite from a rejected room operation.
+const CheckTokenUnavailable _struct.ResCode = 101
+
 // RoomKind distinguishes the two Listen Together room types.
 type RoomKind int
 
@@ -70,9 +73,13 @@ type RoomQueueEntry struct {
 	Uped            bool
 	UpCount         int64
 	SelfRecommended bool
+	PlayEnd         time.Time
+	LikeCount       int64
+	Liked           bool
+	Playing         bool
 }
 
-// RoomQueuePage is one server-ordered page of waiting recommendations.
+// RoomQueuePage is one server-ordered page of waiting or played recommendations.
 type RoomQueuePage struct {
 	Entries []RoomQueueEntry
 	Cursor  string
@@ -108,6 +115,7 @@ type PlayCommand struct {
 	UserID       int64
 
 	progressMissing bool // A command without timing must not rewind the track.
+	explicitSeek    bool // A later untimed pause can inherit a queued seek.
 }
 
 // PlaylistVersion tracks one client's playlist version.

@@ -1,6 +1,7 @@
 package together
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -95,10 +96,10 @@ func (m *Manager) Create(userID int64, kind RoomKind) (Room, _struct.ResCode) {
 		return Room{}, RoomUnavailable
 	}
 	defer m.lifecycle.Unlock()
-	return m.createRoom(userID, kind, nil)
+	return m.createRoom(context.Background(), userID, kind, nil)
 }
 
-func (m *Manager) createRoom(userID int64, kind RoomKind, invitees []int64) (Room, _struct.ResCode) {
+func (m *Manager) createRoom(ctx context.Context, userID int64, kind RoomKind, invitees []int64) (Room, _struct.ResCode) {
 	if kind == KindMulti {
 		songID := m.player.CurSong().Id
 		if songID <= 0 {
@@ -107,7 +108,7 @@ func (m *Manager) createRoom(userID int64, kind RoomKind, invitees []int64) (Roo
 				songID = ids[0]
 			}
 		}
-		room, snapshot, code := createMultiRoom(songID, invitees)
+		room, snapshot, code := createMultiRoom(ctx, songID, invitees)
 		if code != _struct.Success {
 			return Room{}, code
 		}
@@ -480,6 +481,7 @@ func (m *Manager) applySync(state SyncState) {
 func (m *Manager) applyRemote(cmd PlayCommand) bool {
 	cmd.CommandType = strings.ToUpper(cmd.CommandType)
 	cmd.PlayStatus = strings.ToUpper(cmd.PlayStatus)
+	cmd.explicitSeek = cmd.CommandType == "SEEK" && !cmd.progressMissing
 	m.mu.Lock()
 	m.suppressUntil = time.Now().Add(3 * time.Second)
 	if m.pending != nil && cmd.TargetSongID == "" {
@@ -489,6 +491,7 @@ func (m *Manager) applyRemote(cmd PlayCommand) bool {
 	if loading {
 		if cmd.progressMissing {
 			cmd.Progress, cmd.progressMissing = m.pending.Progress, m.pending.progressMissing
+			cmd.explicitSeek = m.pending.explicitSeek
 		}
 		m.pending = &cmd
 	} else {
@@ -570,10 +573,19 @@ func (m *Manager) applyPending() {
 }
 
 func (m *Manager) applyPlayback(cmd PlayCommand) {
+	// Startup and pause/resume snapshots can lag the local clock slightly.
+	// Do not turn that drift into a full media download. Explicit seeks win.
+	const syncTolerance = 500 * time.Millisecond
 	progress := time.Duration(cmd.Progress) * time.Millisecond
-	if cmd.progressMissing {
-		progress = m.player.PassedTime()
-	} else {
+	seek := cmd.explicitSeek
+	if !seek {
+		current := m.player.PassedTime()
+		seek = !cmd.progressMissing && absDuration(current-progress) >= syncTolerance
+		if !seek {
+			progress = current
+		}
+	}
+	if seek {
 		m.player.Seek(progress)
 	}
 	if cmd.PlayStatus == "PAUSE" || cmd.CommandType == "PAUSE" {
@@ -584,7 +596,7 @@ func (m *Manager) applyPlayback(cmd PlayCommand) {
 	target, _ := strconv.ParseInt(cmd.TargetSongID, 10, 64)
 	state := m.player.State()
 	slog.Debug("room playback applied", "song_id", target, "command", cmd.CommandType, "seq", cmd.ServerSeq,
-		"seek", !cmd.progressMissing, "position", progress, "state", state)
+		"seek", seek, "position", progress, "state", state)
 	if target <= 0 {
 		target = m.player.CurSong().Id
 	}

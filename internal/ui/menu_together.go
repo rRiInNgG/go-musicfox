@@ -14,12 +14,15 @@ import (
 	_struct "github.com/go-musicfox/go-musicfox/utils/struct"
 )
 
-func notifyTogetherJoinFailure(code _struct.ResCode) {
-	if code == togetherpkg.RoomUnavailable {
-		notifyTogether(MsgTogetherRoomUnavailable, notify.ToastWarning)
-		return
+func togetherJoinFailure(code _struct.ResCode) string {
+	switch code {
+	case togetherpkg.CheckTokenUnavailable:
+		return togetherpkg.ErrCheckToken.Error()
+	case togetherpkg.RoomUnavailable:
+		return model.T(MsgTogetherRoomUnavailable)
+	default:
+		return model.T(MsgTogetherJoinFailed)
 	}
-	notifyTogether(MsgTogetherJoinFailed, notify.ToastError)
 }
 
 func notifyTogether(title model.MessageID, level notify.ToastLevel) {
@@ -58,18 +61,26 @@ func (n *Netease) togetherSkipCmd() tea.Cmd {
 
 func (n *Netease) requestTogetherSkip() {
 	message, code := n.together.RequestSkip()
-	if code != _struct.Success {
+	content := notify.NotifyContent{Timeout: 3 * time.Second}
+	if code == _struct.Success {
+		content.Title = model.T(MsgTogetherSkipOK)
+		content.Level = notify.ToastSuccess
+		content.SkipDesktop = true
+	} else {
 		if message == "" {
 			message = model.T(MsgTogetherSkipFailed)
 		}
-		notify.Notify(notify.NotifyContent{Title: commentFlat(message), Level: notify.ToastError})
-		return
+		content.Title = commentFlat(message)
+		content.Level = notify.ToastError
 	}
-	notifyTogether(MsgTogetherSkipOK, notify.ToastSuccess)
+	notify.Notify(content)
 }
 
 func (n *Netease) recommendTogetherSong(songID int64) {
-	message, code := n.together.RecommendSong(songID)
+	notifyTogetherRecommendation(n.together.RecommendSong(songID))
+}
+
+func notifyTogetherRecommendation(message string, code _struct.ResCode) {
 	if code != _struct.Success {
 		if message == "" {
 			message = model.T(MsgTogetherRecommendFailed)
@@ -275,7 +286,11 @@ func (m *TogetherMenu) joinFromClipboard() (model.Page, tea.Cmd) {
 		return nil, nil
 	}
 	if code := m.netease.together.Join(invite, m.netease.userID()); code != _struct.Success {
-		notifyTogetherJoinFailure(code)
+		level := notify.ToastError
+		if code == togetherpkg.RoomUnavailable {
+			level = notify.ToastWarning
+		}
+		notify.Notify(notify.NotifyContent{Title: togetherJoinFailure(code), Level: level})
 		return nil, nil
 	}
 	notifyTogether(MsgTogetherJoinOK, notify.ToastSuccess)

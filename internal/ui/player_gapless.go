@@ -16,14 +16,11 @@ import (
 )
 
 func (p *Player) maybePreloadGapless(position time.Duration) {
-	if !configs.AppConfig.Player.Beep.Gapless {
+	if !configs.AppConfig.Player.GaplessEnabled() {
 		return
 	}
 	gapless, ok := p.Player.(player.GaplessPlayer)
-	preloadSeconds := configs.AppConfig.Player.Beep.GaplessPreloadSeconds
-	if preloadSeconds <= 0 {
-		preloadSeconds = 15
-	}
+	preloadSeconds := configs.AppConfig.Player.EffectiveGaplessPreloadSeconds()
 	cur := p.CurMusic()
 	if !ok || cur.Duration-position > time.Duration(preloadSeconds)*time.Second {
 		return
@@ -61,7 +58,7 @@ func (p *Player) maybePreloadGapless(position time.Duration) {
 		if err != nil || url == "" || p.CurMusic().Id != fromID {
 			return
 		}
-		gapless.Preload(player.URLMusic{URL: url, Song: next, Type: player.SongTypeMapping[musicType]})
+		gapless.Preload(player.URLMusic{URL: url, Song: next, Type: player.SongTypeForFormat(musicType)})
 		p.gaplessPending = next.Id
 	}, true)
 }
